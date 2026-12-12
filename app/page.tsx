@@ -1,103 +1,188 @@
-import Image from "next/image";
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { PaletteSwatches } from "@/components/channels/CategoryCard";
+import { ProjectCard, deleteProjectRequest, fmtBytes, type ProjectItem } from "@/components/channels/ProjectCard";
+import { CHANNEL_CATEGORIES } from "@/lib/channel-presets";
+import type { Channel } from "@/lib/types";
+
+type Health = Record<"ffmpeg" | "whisper" | "model" | "claude" | "codex" | "pexels" | "pixabay", boolean>;
+type ChannelItem = Channel & { videoCount: number };
+/** "all", "none" (sin canal) or a channel id. */
+type Filter = string;
 
 export default function Home() {
-  return (
-    <div className="font-sans grid grid-rows-[20px_1fr_20px] items-center justify-items-center min-h-screen p-8 pb-20 gap-16 sm:p-20">
-      <main className="flex flex-col gap-[32px] row-start-2 items-center sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={180}
-          height={38}
-          priority
-        />
-        <ol className="font-mono list-inside list-decimal text-sm/6 text-center sm:text-left">
-          <li className="mb-2 tracking-[-.01em]">
-            Get started by editing{" "}
-            <code className="bg-black/[.05] dark:bg-white/[.06] font-mono font-semibold px-1 py-0.5 rounded">
-              app/page.tsx
-            </code>
-            .
-          </li>
-          <li className="tracking-[-.01em]">
-            Save and see your changes instantly.
-          </li>
-        </ol>
+  const [items, setItems] = useState<ProjectItem[] | null>(null);
+  const [channels, setChannels] = useState<ChannelItem[] | null>(null);
+  const [health, setHealth] = useState<Health | null>(null);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [filter, setFilter] = useState<Filter>("all");
 
-        <div className="flex gap-4 items-center flex-col sm:flex-row">
-          <a
-            className="rounded-full border border-solid border-transparent transition-colors flex items-center justify-center bg-foreground text-background gap-2 hover:bg-[#383838] dark:hover:bg-[#ccc] font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 sm:w-auto"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={20}
-              height={20}
-            />
-            Deploy now
-          </a>
-          <a
-            className="rounded-full border border-solid border-black/[.08] dark:border-white/[.145] transition-colors flex items-center justify-center hover:bg-[#f2f2f2] dark:hover:bg-[#1a1a1a] hover:border-transparent font-medium text-sm sm:text-base h-10 sm:h-12 px-4 sm:px-5 w-full sm:w-auto md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Read our docs
-          </a>
+  useEffect(() => {
+    let stop = false;
+    const load = () =>
+      fetch("/api/projects")
+        .then((r) => r.json())
+        .then((d) => !stop && setItems(d));
+    load();
+    const t = setInterval(load, 4000);
+    fetch("/api/channels")
+      .then((r) => r.json())
+      .then((d) => !stop && setChannels(d))
+      .catch(() => !stop && setChannels([]));
+    fetch("/api/health")
+      .then((r) => r.json())
+      .then(setHealth);
+    return () => {
+      stop = true;
+      clearInterval(t);
+    };
+  }, []);
+
+  const byId = new Map((channels ?? []).map((c) => [c.id, c]));
+  const counts = new Map<string, number>();
+  for (const p of items ?? []) if (p.channelId) counts.set(p.channelId, (counts.get(p.channelId) ?? 0) + 1);
+  const orphans = (items ?? []).filter((p) => !p.channelId || !byId.has(p.channelId)).length;
+  const visible = (items ?? []).filter((p) =>
+    filter === "all" ? true : filter === "none" ? !p.channelId || !byId.has(p.channelId) : p.channelId === filter,
+  );
+
+  const remove = async (p: ProjectItem) => {
+    const res = await deleteProjectRequest(p, () => setDeleting(p.id));
+    setDeleting(null);
+    if (!res) return;
+    if (!res.ok) return setNotice({ ok: false, text: `No se pudo borrar «${p.name}»: ${res.error}` });
+    setItems((x) => x?.filter((i) => i.id !== p.id) ?? null);
+    setNotice({ ok: true, text: `«${p.name}» borrado. Liberados ${fmtBytes(res.freed)}.` });
+  };
+
+  return (
+    <main className="max-w-6xl mx-auto p-6">
+      {health && <HealthBar h={health} />}
+      {notice && (
+        <div className={`panel p-3 mb-4 text-sm flex justify-between ${notice.ok ? "text-emerald-400" : "text-red-400"}`}>
+          {notice.text}
+          <button onClick={() => setNotice(null)} className="text-white/40 hover:text-white">✕</button>
         </div>
-      </main>
-      <footer className="row-start-3 flex gap-[24px] flex-wrap items-center justify-center">
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
+      )}
+
+      <div className="flex items-end justify-between mb-4">
+        <div>
+          <h1 className="text-2xl font-semibold">Canales</h1>
+          <p className="text-white/50 text-sm">Cada canal guarda su estilo (ritmo, rótulos, letras, paleta…) y lo aplica a todos sus videos.</p>
+        </div>
+      </div>
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3 mb-10">
+        {(channels ?? []).map((c) => {
+          const cat = CHANNEL_CATEGORIES[c.category];
+          const pal = c.preset.look.palette;
+          const n = counts.get(c.id) ?? c.videoCount;
+          return (
+            <Link key={c.id} href={`/canales/${c.id}`} className="panel p-4 hover:border-amber-400/60 min-w-0 flex flex-col gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-3xl leading-none shrink-0">{cat?.emoji ?? "✨"}</span>
+                <div className="min-w-0">
+                  <div className="font-medium truncate">{c.name}</div>
+                  <div className="text-xs text-white/50 truncate">{cat?.label ?? c.category}</div>
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-xs text-white/50 mt-auto">
+                <span>{n === 1 ? "1 video" : `${n} videos`}</span>
+                <PaletteSwatches colors={[pal.primary, pal.secondary, pal.text, pal.panel]} size="w-3.5 h-3.5" />
+              </div>
+            </Link>
+          );
+        })}
+        <Link
+          href="/canales/nuevo"
+          className="rounded-lg border-2 border-dashed border-white/15 hover:border-amber-400 hover:bg-amber-400/5 p-4 grid place-items-center text-center min-h-24"
         >
-          <Image
-            aria-hidden
-            src="/file.svg"
-            alt="File icon"
-            width={16}
-            height={16}
-          />
-          Learn
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/window.svg"
-            alt="Window icon"
-            width={16}
-            height={16}
-          />
-          Examples
-        </a>
-        <a
-          className="flex items-center gap-2 hover:underline hover:underline-offset-4"
-          href="https://nextjs.org?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <Image
-            aria-hidden
-            src="/globe.svg"
-            alt="Globe icon"
-            width={16}
-            height={16}
-          />
-          Go to nextjs.org →
-        </a>
-      </footer>
+          <span>
+            <span className="block text-2xl text-amber-400">+</span>
+            <span className="text-sm font-medium">Nuevo canal</span>
+            <span className="block text-xs text-white/45">La IA sugiere el tipo y su estilo</span>
+          </span>
+        </Link>
+      </div>
+
+      <div className="flex flex-wrap items-end justify-between gap-3 mb-4">
+        <div>
+          <h2 className="text-2xl font-semibold">Tus videos</h2>
+          <p className="text-white/50 text-sm">Sube tu narración y mytake arma el video: escenas, stock, subtítulos y música.</p>
+        </div>
+        {items && items.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            <FilterChip active={filter === "all"} onClick={() => setFilter("all")}>Todos · {items.length}</FilterChip>
+            {(channels ?? []).filter((c) => counts.get(c.id)).map((c) => (
+              <FilterChip key={c.id} active={filter === c.id} onClick={() => setFilter(c.id)}>
+                {CHANNEL_CATEGORIES[c.category]?.emoji} {c.name} · {counts.get(c.id)}
+              </FilterChip>
+            ))}
+            <FilterChip active={filter === "none"} onClick={() => setFilter("none")}>Sin canal · {orphans}</FilterChip>
+          </div>
+        )}
+      </div>
+
+      {items === null ? (
+        <p className="text-white/40">Cargando…</p>
+      ) : items.length === 0 ? (
+        <div className="panel p-10 text-center">
+          <p className="text-white/60 mb-4">Aún no hay proyectos.</p>
+          <Link href="/proyectos/nuevo" className="btn-primary">Crear el primero</Link>
+        </div>
+      ) : visible.length === 0 ? (
+        <p className="text-white/40 text-sm">No hay videos en este filtro.</p>
+      ) : (
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
+          {visible.map((p) => {
+            const c = p.channelId ? byId.get(p.channelId) : undefined;
+            return (
+              <ProjectCard
+                key={p.id}
+                p={p}
+                channelChip={c ? { href: `/canales/${c.id}`, label: `${CHANNEL_CATEGORIES[c.category]?.emoji ?? ""} ${c.name}` } : null}
+                deleting={deleting === p.id}
+                onDelete={remove}
+              />
+            );
+          })}
+        </div>
+      )}
+    </main>
+  );
+}
+
+function FilterChip({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      onClick={onClick}
+      className={`rounded-full border px-2.5 py-1 max-w-56 truncate ${active ? "border-amber-400 bg-amber-400/10 text-amber-200" : "border-white/15 text-white/60 hover:border-white/30"}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function HealthBar({ h }: { h: Health }) {
+  const items: [string, boolean, string][] = [
+    ["ffmpeg", h.ffmpeg, "brew install ffmpeg"],
+    ["Whisper", h.whisper && h.model, "brew install whisper-cpp + modelo en models/"],
+    ["Claude CLI", h.claude, "instala Claude Code y haz login"],
+    ["Codex CLI", h.codex, "opcional"],
+    ["Pexels", h.pexels, "PEXELS_API_KEY en .env.local"],
+    ["Pixabay", h.pixabay, "PIXABAY_API_KEY en .env.local"],
+  ];
+  if (items.every((i) => i[1])) return null;
+  return (
+    <div className="panel p-3 mb-6 flex flex-wrap gap-x-5 gap-y-1 text-xs">
+      {items.map(([name, ok, hint]) => (
+        <span key={name} title={ok ? "" : hint} className={ok ? "text-emerald-400" : "text-amber-300"}>
+          {ok ? "✓" : "!"} {name}
+          {!ok && <span className="text-white/40"> — {hint}</span>}
+        </span>
+      ))}
     </div>
   );
 }

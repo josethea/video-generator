@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { AIPicker } from "@/components/AIPicker";
 import type { AIChoice } from "@/lib/ai-models";
@@ -29,7 +30,13 @@ export function Processing({ project, onRetry, onDelete }: { project: Project; o
   return (
     <main className="max-w-xl mx-auto p-10">
       <h1 className="text-xl font-semibold mb-1">{project.name}</h1>
-      <p className="text-white/50 text-sm mb-6">Estamos armando tu video. Puedes dejar esta página abierta.</p>
+      <p className="text-white/50 text-sm mb-3">
+        Estamos armando tu video en segundo plano. No hace falta dejar esta página abierta: sigue su avance en el inicio.
+      </p>
+      <div className="flex gap-2 mb-6 text-sm">
+        <Link href="/" className="btn">← Volver al inicio</Link>
+        <Link href="/proyectos/nuevo" className="btn">+ Crear otro video</Link>
+      </div>
       <ol className="space-y-3">
         {STEPS.map(([key, label], i) => {
           const done = project.status !== "error" && currentIdx > i;

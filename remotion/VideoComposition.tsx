@@ -11,7 +11,7 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import { framingFor, type Brand, type ColorGrade, type Highlight, type Music, type Project, type Scene, type SubtitleStyle, type Word } from "../lib/types";
+import { framingFor, musicSchedule, musicTracks, type Brand, type ColorGrade, type Highlight, type Music, type Project, type Scene, type SubtitleStyle, type Word } from "../lib/types";
 import { fontFamilyFor } from "./fonts";
 import { Highlights } from "./highlights/Highlights";
 import { Graded, Grain, LETTERBOX_BAR, Letterbox, Vignette, resolveLook, transitionFramesOf } from "./look";
@@ -74,7 +74,7 @@ export const VideoComposition: React.FC<CompositionProps> = (props) => {
       {brand.logo ? <Logo brand={brand} /> : null}
       {subtitles.preset !== "none" ? <Subtitles words={words} style={subtitles} letterbox={look.letterbox} /> : null}
       {audio.src ? <Audio src={audio.src} /> : null}
-      {music.src ? <MusicTrack music={music} words={words} /> : null}
+      {musicTracks(music).length ? <MusicTrack music={music} words={words} /> : null}
     </AbsoluteFill>
   );
 };
@@ -160,6 +160,8 @@ const SceneClip: React.FC<{ scene: Scene; lead: number; dipIn: number; dipOut: n
  * frame; on top, the whole image (uncropped) inside a white frame with a drop shadow. The camera
  * motion is softened so the framed photo is never cut.
  */
+const BG_DOWN = 8;
+
 const FramedImage: React.FC<{ src: string; p: number; motion: Scene["motion"] }> = ({ src, p, motion }) => {
   const { width, height } = useVideoConfig();
   const bgScale = interpolate(p, [0, 1], [1.25, 1.35]);
@@ -180,16 +182,30 @@ const FramedImage: React.FC<{ src: string; p: number; motion: Scene["motion"] }>
   }
   return (
     <AbsoluteFill style={{ backgroundColor: "#000" }}>
-      <Img
-        src={src}
+      {/* The blurred fill is drawn at 1/BG_DOWN size with a proportionally smaller blur and scaled up:
+          it looks the same, and the blur filter (the most expensive part of the frame) touches
+          BG_DOWN² fewer pixels. */}
+      <div
         style={{
-          width: "100%",
-          height: "100%",
-          objectFit: "cover",
-          transform: `scale(${bgScale})`,
-          filter: "blur(48px) brightness(0.55) saturate(1.15)",
+          position: "absolute",
+          left: "50%",
+          top: "50%",
+          width: Math.round(width / BG_DOWN),
+          height: Math.round(height / BG_DOWN),
+          transform: `translate(-50%, -50%) scale(${BG_DOWN * bgScale})`,
+          overflow: "hidden",
         }}
-      />
+      >
+        <Img
+          src={src}
+          style={{
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            filter: `blur(${48 / BG_DOWN}px) brightness(0.55) saturate(1.15)`,
+          }}
+        />
+      </div>
       <AbsoluteFill style={{ background: "radial-gradient(ellipse at center, rgba(0,0,0,0) 40%, rgba(0,0,0,0.45) 100%)" }} />
       <AbsoluteFill style={{ alignItems: "center", justifyContent: "center" }}>
         <div style={{ display: "flex", transform: fg }}>
@@ -380,5 +396,26 @@ const MusicTrack: React.FC<{ music: Music; words: Word[] }> = ({ music, words })
     const k = Math.min(1, dist / 0.5);
     return music.duckVolume + (music.volume - music.duckVolume) * k;
   };
-  return <Audio src={music.src!} loop volume={volumeAt} />;
+  const { durationInFrames } = useVideoConfig();
+  const schedule = useMemo(() => musicSchedule(musicTracks(music), durationInFrames / fps), [music, durationInFrames, fps]);
+  const fade = Math.round(0.4 * fps);
+  if (schedule.length === 1 && !(schedule[0].track.duration > 0)) {
+    // Old projects: one track of unknown length, looped.
+    return <Audio src={schedule[0].track.src} loop volume={volumeAt} />;
+  }
+  return (
+    <>
+      {schedule.map(({ track, start, end }, i) => {
+        const from = Math.round(start * fps);
+        const len = Math.max(1, Math.round(end * fps) - from);
+        // Short fade in/out at every change of track (and every loop of a single track).
+        const edge = (f: number) => Math.min(1, (f + 1) / fade, (len - f) / fade);
+        return (
+          <Sequence key={`${i}-${track.src}`} from={from} durationInFrames={len} layout="none">
+            <Audio src={track.src} volume={(f) => volumeAt(f + from) * Math.max(0, edge(f))} />
+          </Sequence>
+        );
+      })}
+    </>
+  );
 };

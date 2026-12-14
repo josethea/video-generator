@@ -313,7 +313,7 @@ export function Editor({ id }: { id: string }) {
           </button>
         )}
         <div className="ml-auto shrink-0 flex items-center gap-2">
-          <ExportBar projectId={project.id} saving={saveState !== "saved"} />
+          <ExportBar projectId={project.id} projectName={project.name} saving={saveState !== "saved"} />
           <button className="btn hover:text-red-400 hover:border-red-400/50" onClick={removeProject} title="Borrar proyecto y su carpeta">
             🗑
           </button>

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { readProject } from "@/lib/store";
 import { kindOf, saveUpload } from "@/lib/uploads";
 import { newId } from "@/lib/scenes";
+import { probeDuration } from "@/lib/whisper";
 import type { Asset } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -19,7 +20,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (purpose === "music") {
     if (kind !== "audio") return NextResponse.json({ error: "La música debe ser un archivo de audio." }, { status: 400 });
     const saved = await saveUpload(id, "media", file, newId("music"));
-    return NextResponse.json({ url: saved.url, name: file.name });
+    const duration = await probeDuration(saved.path).catch(() => 0);
+    return NextResponse.json({ url: saved.url, name: file.name, duration });
   }
   if (purpose === "logo") {
     if (kind !== "image") return NextResponse.json({ error: "El logo debe ser una imagen." }, { status: 400 });

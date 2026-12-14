@@ -55,7 +55,15 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     "Access-Control-Allow-Origin": "*",
   };
   const url = new URL(req.url);
-  if (url.searchParams.has("download")) headers["Content-Disposition"] = `attachment; filename="${path.basename(file)}"`;
+  if (url.searchParams.has("download")) {
+    // ?download=<name> saves under that name (same extension as the file); ?download=1 keeps the file's own.
+    const want = url.searchParams.get("download") ?? "";
+    const ext = path.extname(file);
+    const clean = want.replace(/[\\/:*?"<>|\x00-\x1f]+/g, " ").trim().slice(0, 120);
+    const name = clean && clean !== "1" ? (clean.toLowerCase().endsWith(ext.toLowerCase()) ? clean : clean + ext) : path.basename(file);
+    const ascii = name.normalize("NFD").replace(/[^\x20-\x7e]/g, "").replace(/"/g, "") || path.basename(file);
+    headers["Content-Disposition"] = `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+  }
 
   const range = req.headers.get("range");
   const m = range?.match(/bytes=(\d*)-(\d*)/);

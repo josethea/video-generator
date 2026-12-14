@@ -300,12 +300,42 @@ export type Brand = {
   fontFamily: FontName;
 };
 
+export type MusicTrack = { src: string; name?: string; /** seconds; 0 = unknown (old projects) */ duration: number };
+
 export type Music = {
+  /** Background tracks, played in order and repeated: 1 → 2 → … → 1 → 2 … (one track just loops). */
+  tracks?: MusicTrack[];
+  /** Old single-track field, read as tracks[0] when `tracks` is missing. */
   src?: string;
   name?: string;
   volume: number;
   duckVolume: number;
 };
+
+/** The music playlist, also for projects saved before playlists existed. */
+export function musicTracks(m: Music | undefined): MusicTrack[] {
+  if (!m) return [];
+  if (Array.isArray(m.tracks)) return m.tracks.filter((t) => t && typeof t.src === "string" && t.src);
+  return m.src ? [{ src: m.src, name: m.name, duration: 0 }] : [];
+}
+
+/**
+ * When each track plays (seconds), repeating the list until `total`. A track of unknown length
+ * (old projects) is looped on its own for the whole video, like before.
+ */
+export function musicSchedule(tracks: MusicTrack[], total: number): { track: MusicTrack; start: number; end: number }[] {
+  if (!tracks.length || total <= 0) return [];
+  if (tracks.some((t) => !(t.duration > 0))) return [{ track: tracks[0], start: 0, end: total }];
+  const out: { track: MusicTrack; start: number; end: number }[] = [];
+  let t = 0;
+  for (let i = 0; t < total && i < 10_000; i++) {
+    const track = tracks[i % tracks.length];
+    const len = Math.max(1, track.duration);
+    out.push({ track, start: t, end: Math.min(total, t + len) });
+    t += len;
+  }
+  return out;
+}
 
 export type ProjectStatus =
   | "uploaded"
@@ -316,7 +346,7 @@ export type ProjectStatus =
   | "error";
 
 export type RenderState = {
-  status: "idle" | "bundling" | "rendering" | "done" | "error";
+  status: "idle" | "queued" | "bundling" | "rendering" | "done" | "error";
   progress: number;
   output?: string;
   error?: string;
@@ -432,5 +462,6 @@ export function normalizeProject(p: Project): Project {
     ...(preset ? { preset } : {}),
     look: { ...DEFAULT_LOOK, ...(p.look ?? {}), palette: { ...DEFAULT_LOOK.palette, ...(p.look?.palette ?? {}) } },
     highlights: Array.isArray(p.highlights) ? p.highlights : [],
+    music: p.music ? { ...p.music, tracks: musicTracks(p.music), src: undefined, name: undefined } : { ...DEFAULT_MUSIC },
   };
 }

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { AvailableSources } from "@/components/AvailableSources";
+import { TrackOrderList, moveItem, playlistHint } from "@/components/TrackOrderList";
 import { AIPicker, savedAIChoice } from "@/components/AIPicker";
 import type { AIChoice } from "@/lib/ai-models";
 import { PaletteSwatches } from "@/components/channels/CategoryCard";
@@ -32,7 +33,7 @@ function NewProject() {
   const [channels, setChannels] = useState<Channel[] | null>(null);
   const [channelId, setChannelId] = useState(params.get("canal") ?? "");
   const [audio, setAudio] = useState<File | null>(null);
-  const [music, setMusic] = useState<File | null>(null);
+  const [music, setMusic] = useState<File[]>([]);
   const [name, setName] = useState("");
   const [language, setLanguage] = useState("es");
   const [ai, setAI] = useState<AIChoice>({ engine: "claude" });
@@ -77,7 +78,7 @@ function NewProject() {
     setError("");
     const fd = new FormData();
     fd.set("audio", audio);
-    if (music) fd.set("music", music);
+    for (const m of music) fd.append("music", m);
     fd.set("name", name);
     fd.set("language", language);
     fd.set("sceneAI", ai.engine);
@@ -100,7 +101,8 @@ function NewProject() {
       setBusy(false);
       return setError(d.error || "No se pudo crear el proyecto.");
     }
-    router.push(`/proyectos/${d.id}`);
+    // The video is created in the background: back to the home page, where its card shows each step.
+    router.push(`/?creado=${d.id}`);
   };
 
   return (
@@ -208,8 +210,15 @@ function NewProject() {
 
         <section className="panel p-5 space-y-3">
           <h2 className="font-medium">3 · Música de fondo <span className="text-white/40 text-sm font-normal">(opcional)</span></h2>
-          <Drop file={music} onFile={setMusic} accept="audio/*" label="Arrastra una pista de música libre de derechos" small />
-          <p className="text-xs text-white/40">Baja de volumen automáticamente cuando hablas (ducking). Puedes cambiarla en el editor.</p>
+          <MultiDrop onFiles={(fs) => setMusic((m) => [...m, ...fs.filter((f) => f.type.startsWith("audio/") || /\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(f.name))])} label="Arrastra una o varias pistas libres de derechos" />
+          <TrackOrderList
+            rows={music.map((f, i) => ({ key: `${i}-${f.name}-${f.size}`, label: f.name, sub: `${(f.size / 1e6).toFixed(1)} MB` }))}
+            onMove={(i, d) => setMusic((m) => moveItem(m, i, d))}
+            onRemove={(i) => setMusic((m) => m.filter((_, j) => j !== i))}
+          />
+          <p className="text-xs text-white/40">
+            {music.length ? playlistHint(music.length) + " " : ""}Baja de volumen automáticamente cuando hablas (ducking). Puedes cambiarla en el editor.
+          </p>
         </section>
 
         <section className="panel p-5 space-y-3">
@@ -231,6 +240,37 @@ function NewProject() {
         </div>
       </form>
     </main>
+  );
+}
+
+function MultiDrop({ onFiles, label }: { onFiles: (f: File[]) => void; label: string }) {
+  const [over, setOver] = useState(false);
+  return (
+    <label
+      onDragOver={(e) => {
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setOver(false);
+        onFiles(Array.from(e.dataTransfer.files));
+      }}
+      className={`flex flex-col items-center justify-center border-2 border-dashed rounded-lg cursor-pointer text-sm py-5 ${over ? "border-amber-400 bg-amber-400/5" : "border-white/15 hover:border-white/30"}`}
+    >
+      <input
+        type="file"
+        accept="audio/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          onFiles(Array.from(e.target.files ?? []));
+          e.target.value = "";
+        }}
+      />
+      <span className="text-white/50">{label} o haz clic</span>
+    </label>
   );
 }
 

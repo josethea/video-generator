@@ -2,7 +2,9 @@ import { NextResponse } from "next/server";
 import { cleanChoice } from "@/lib/ai-models";
 import { dirSize, listProjects, projectDir, readBrandPreset, saveProject } from "@/lib/store";
 import { saveUpload, kindOf } from "@/lib/uploads";
-import { startPipeline } from "@/lib/pipeline";
+import { probeDuration } from "@/lib/whisper";
+import { resumeStalePipelines, startPipeline } from "@/lib/pipeline";
+import { readRenderState } from "@/lib/render-state";
 import { newId } from "@/lib/scenes";
 import { readChannel } from "@/lib/channels";
 import {
@@ -11,6 +13,7 @@ import {
   DEFAULT_PRESET,
   type Brand,
   type Channel,
+  type MusicTrack,
   type Project,
   type SceneAI,
   type SubtitlePreset,
@@ -18,23 +21,39 @@ import {
 
 export const runtime = "nodejs";
 
+/** Pipeline steps shown as "Paso n de 3" on the home page. */
+const STEP: Record<string, number> = { uploaded: 0, transcribing: 1, scening: 2, stock: 3 };
+
 export async function GET() {
+  void resumeStalePipelines();
   const projects = await listProjects();
-  const sizes = await Promise.all(projects.map((p) => dirSize(projectDir(p.id))));
+  const [sizes, renders] = await Promise.all([
+    Promise.all(projects.map((p) => dirSize(projectDir(p.id)))),
+    Promise.all(projects.map((p) => readRenderState(p.id))),
+  ]);
   return NextResponse.json(
-    projects.map((p, i) => ({
-      sizeBytes: sizes[i],
-      id: p.id,
-      name: p.name,
-      channelId: p.channelId,
-      createdAt: p.createdAt,
-      status: p.status,
-      statusMessage: p.statusMessage,
-      duration: p.audio.duration,
-      scenes: p.scenes.length,
-      thumb: p.scenes.find((s) => s.asset)?.asset?.thumb,
-      rendered: p.render.status === "done",
-    })),
+    projects.map((p, i) => {
+      const { status, progress, output, error } = renders[i];
+      const render = { status, progress, output, error };
+      return {
+        sizeBytes: sizes[i],
+        id: p.id,
+        name: p.name,
+        channelId: p.channelId,
+        createdAt: p.createdAt,
+        status: p.status,
+        statusMessage: p.statusMessage,
+        error: p.status === "error" ? p.error : undefined,
+        step: STEP[p.status],
+        steps: 3,
+        duration: p.audio.duration,
+        scenes: p.scenes.length,
+        pendingGoogle: p.scenes.filter((s) => s.pendingGoogle && !s.asset).length,
+        thumb: p.scenes.find((s) => s.asset)?.asset?.thumb,
+        render,
+        rendered: render.status === "done",
+      };
+    }),
   );
 }
 
@@ -63,8 +82,15 @@ export async function POST(req: Request) {
   const subtitlePresetRaw = form.get("subtitlePreset");
   const subtitlePreset = (["karaoke", "word", "block", "none"].includes(String(subtitlePresetRaw)) ? subtitlePresetRaw : null) as SubtitlePreset | null;
   const savedAudio = await saveUpload(id, "media", audio, "narration", true);
-  const music = form.get("music");
-  const savedMusic = music instanceof File && music.size > 0 ? await saveUpload(id, "media", music, "music", true) : null;
+  // Background music: any number of tracks, kept in the order chosen (played 1 → 2 → … and repeated).
+  const tracks: MusicTrack[] = [];
+  const musicFiles = form.getAll("music").filter((m): m is File => m instanceof File && m.size > 0).slice(0, 30);
+  for (const [i, m] of musicFiles.entries()) {
+    if (kindOf(m) !== "audio") return NextResponse.json({ error: `«${m.name}» no parece un archivo de audio.` }, { status: 400 });
+    const saved = await saveUpload(id, "media", m, `music-${i + 1}`, true);
+    const duration = await probeDuration(saved.path).catch(() => 0);
+    tracks.push({ src: saved.url, name: m.name, duration });
+  }
 
   const preset = structuredClone(channel ? channel.preset : DEFAULT_PRESET);
   const subtitles = { ...preset.subtitles, preset: subtitlePreset ?? (channel ? preset.subtitles.preset : "karaoke") };
@@ -93,7 +119,7 @@ export async function POST(req: Request) {
     scenes: [],
     subtitles: { ...subtitles },
     brand,
-    music: savedMusic ? { ...DEFAULT_MUSIC, src: savedMusic.url, name: (music as File).name } : { ...DEFAULT_MUSIC },
+    music: { ...DEFAULT_MUSIC, tracks },
     render: { status: "idle", progress: 0 },
   };
   await saveProject(project);

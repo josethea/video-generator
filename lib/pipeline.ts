@@ -1,5 +1,6 @@
 import "server-only";
-import { ProjectGoneError, projectDir, readProject, updateProject, urlToPath } from "./store";
+import { ProjectGoneError, listProjects, projectDir, readProject, updateProject, urlToPath } from "./store";
+import { withSlot } from "./slots";
 import { transcribe, probeDuration } from "./whisper";
 import { splitWithAI } from "./scenes-ai";
 import { applyStyleRotation, fallbackSplit, scenesFromWordRanges } from "./scenes";
@@ -18,6 +19,8 @@ const running = (g.__mytakePipelines ??= new Map<string, AbortController>());
 const PIPELINE_MAX_WAIT_MS = 90_000;
 const MAX_SEARCHES_PER_SCENE = 3;
 const STOCK_WORKERS = 2;
+/** AI CLI sessions splitting scenes at the same time (each is a claude/codex process). */
+const SCENE_AI_SLOTS = 2;
 
 /** Thrown when every provider is out of quota; the pipeline sleeps until retryAt. */
 class AllProvidersBlocked extends Error {
@@ -156,6 +159,26 @@ export function startPipeline(id: string) {
     });
 }
 
+/**
+ * After a server restart the in-memory pipelines are gone, and projects that were half-way stay
+ * frozen in "uploaded"/"transcribing"/"scening"/"stock". Any such project that has no pipeline
+ * running in this process is resumed; the pipeline skips what is already done (words, scenes,
+ * assets). Checked at most every 20 s, from the project list and project GETs.
+ */
+const gr = globalThis as unknown as { __mytakeResumeAt?: number };
+export async function resumeStalePipelines() {
+  const now = Date.now();
+  if (gr.__mytakeResumeAt && now - gr.__mytakeResumeAt < 20_000) return;
+  gr.__mytakeResumeAt = now;
+  const projects = await listProjects().catch(() => []);
+  for (const p of projects) {
+    if (["uploaded", "transcribing", "scening", "stock"].includes(p.status) && !running.has(p.id)) {
+      console.log("[pipeline] resuming", p.id, p.status);
+      startPipeline(p.id);
+    }
+  }
+}
+
 /** Stop a running pipeline (kills whisper/claude/codex child processes). */
 export function cancelPipeline(id: string) {
   const ctrl = running.get(id);
@@ -173,9 +196,18 @@ async function runPipeline(id: string, signal: AbortSignal) {
 
   // 1. Transcribe
   if (project.words.length === 0) {
-    await setStatus(id, "transcribing", "Transcribiendo el audio con Whisper…");
-    const duration = await probeDuration(audioPath);
-    const words = await transcribe(audioPath, projectDir(id), project.language, signal);
+    // One Whisper at a time: it already uses every core, two at once just slow each other down.
+    const { duration, words } = await withSlot(
+      "whisper",
+      1,
+      signal,
+      () => setStatus(id, "transcribing", "En cola para transcribir: otro video está usando Whisper…"),
+      async () => {
+        await setStatus(id, "transcribing", "Transcribiendo el audio con Whisper…");
+        const duration = await probeDuration(audioPath);
+        return { duration, words: await transcribe(audioPath, projectDir(id), project.language, signal) };
+      },
+    );
     if (words.length === 0) throw new Error("Whisper no encontró voz en el audio.");
     await updateProject(id, (p) => {
       p.words = words;
@@ -189,7 +221,19 @@ async function runPipeline(id: string, signal: AbortSignal) {
     await setStatus(id, "scening", "Dividiendo el guion en escenas…");
     const preset = p.preset ?? DEFAULT_PRESET;
     const available = availableSources(stockConfigured());
-    const ai = await splitWithAI(p.words, p.language, { engine: p.sceneAI, model: p.aiModel, effort: p.aiEffort }, preset, available, (m) => void setStatus(id, "scening", m).catch(() => {}), signal);
+    const words = p.words;
+    const lang = p.language;
+    const choice = { engine: p.sceneAI, model: p.aiModel, effort: p.aiEffort };
+    const ai = await withSlot(
+      "scene-ai",
+      SCENE_AI_SLOTS,
+      signal,
+      p.sceneAI === "none" ? null : () => setStatus(id, "scening", "En cola para la IA: otros videos están dividiendo sus escenas…"),
+      async () => {
+        if (p.sceneAI !== "none") await setStatus(id, "scening", "Dividiendo el guion en escenas…");
+        return splitWithAI(words, lang, choice, preset, available, (m) => void setStatus(id, "scening", m).catch(() => {}), signal);
+      },
+    );
     // Without AI, sources are picked by rules in the stock step (heuristicSource).
     const split = ai ? scenesFromWordRanges(p.words, p.audio.duration, ai.ranges) : fallbackSplit(p.words, p.audio.duration);
     // Channel style: scene i gets transitions[i % n] and motions[i % m].
@@ -252,7 +296,9 @@ async function runPipeline(id: string, signal: AbortSignal) {
             queue.unshift(scene); // try this scene again after the pause
             pausedUntil = Math.max(pausedUntil, e.retryAt);
             const at = new Date(e.retryAt).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
-            await progress(` · Esperando cupo de las APIs, se reanuda a las ${at} (${e.detail})`);
+            await progress(
+              ` · Esperando cupo de las APIs, se reanuda a las ${at} (${e.detail}). Para más cupo, pide el aumento gratuito a Pexels (pexels.com/api) o Pixabay (pixabay.com/api/docs).`,
+            );
             continue;
           }
           if (e instanceof ProjectGoneError || e instanceof AbortError) throw e;

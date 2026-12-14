@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { PaletteSwatches } from "@/components/channels/CategoryCard";
-import { ProjectCard, deleteProjectRequest, fmtBytes, type ProjectItem } from "@/components/channels/ProjectCard";
+import { ProjectCard, deleteProjectRequest, fmtBytes, isCreating, isRendering, isWorking, type ProjectItem } from "@/components/channels/ProjectCard";
 import { CHANNEL_CATEGORIES } from "@/lib/channel-presets";
 import type { Channel } from "@/lib/types";
 
@@ -20,14 +21,50 @@ export default function Home() {
   const [deleting, setDeleting] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
 
+  const [created, setCreated] = useState<string | null>(null);
+  const [finished, setFinished] = useState<{ id: string; text: string }[]>([]);
+  const prev = useRef<Map<string, ProjectItem> | null>(null);
+  const router = useRouter();
+
+  // "Crear video" lands here with ?creado=<id>: show the notice once and clean the URL.
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("creado");
+    if (id) {
+      setCreated(id);
+      router.replace("/");
+    }
+  }, [router]);
+
+  // Poll the list: every 2 s while something runs in the background, else every 10 s.
   useEffect(() => {
     let stop = false;
-    const load = () =>
-      fetch("/api/projects")
-        .then((r) => r.json())
-        .then((d) => !stop && setItems(d));
+    let t: ReturnType<typeof setTimeout>;
+    const load = async () => {
+      try {
+        const d = (await (await fetch("/api/projects", { cache: "no-store" })).json()) as ProjectItem[];
+        if (stop) return;
+        // Tell the user when something finished between two polls.
+        const before = prev.current;
+        if (before) {
+          const done: { id: string; text: string }[] = [];
+          for (const p of d) {
+            const o = before.get(p.id);
+            if (!o) continue;
+            if (isCreating(o) && p.status === "ready") done.push({ id: p.id, text: `«${p.name}» está listo para editar.` });
+            if (isCreating(o) && p.status === "error") done.push({ id: p.id, text: `«${p.name}» falló al crearse.` });
+            if (isRendering(o) && p.render?.status === "done") done.push({ id: p.id, text: `El MP4 de «${p.name}» está listo.` });
+            if (isRendering(o) && p.render?.status === "error") done.push({ id: p.id, text: `El render de «${p.name}» falló.` });
+          }
+          if (done.length) setFinished((f) => [...done, ...f].slice(0, 5));
+        }
+        prev.current = new Map(d.map((p) => [p.id, p]));
+        setItems(d);
+        t = setTimeout(load, d.some(isWorking) ? 2000 : 10000);
+      } catch {
+        if (!stop) t = setTimeout(load, 5000);
+      }
+    };
     load();
-    const t = setInterval(load, 4000);
     fetch("/api/channels")
       .then((r) => r.json())
       .then((d) => !stop && setChannels(d))
@@ -37,15 +74,30 @@ export default function Home() {
       .then(setHealth);
     return () => {
       stop = true;
-      clearInterval(t);
+      clearTimeout(t);
     };
   }, []);
+
+  const working = (items ?? []).filter(isWorking);
+  // Tab title shows how many videos are being created or rendered.
+  useEffect(() => {
+    const base = "mytake·ai";
+    document.title = working.length ? `(${working.length}) ${base}` : base;
+    return () => {
+      document.title = base;
+    };
+  }, [working.length]);
+  const createdItem = created ? items?.find((p) => p.id === created) : undefined;
 
   const byId = new Map((channels ?? []).map((c) => [c.id, c]));
   const counts = new Map<string, number>();
   for (const p of items ?? []) if (p.channelId) counts.set(p.channelId, (counts.get(p.channelId) ?? 0) + 1);
   const orphans = (items ?? []).filter((p) => !p.channelId || !byId.has(p.channelId)).length;
-  const visible = (items ?? []).filter((p) =>
+  const chipFor = (p: ProjectItem) => {
+    const c = p.channelId ? byId.get(p.channelId) : undefined;
+    return c ? { href: `/canales/${c.id}`, label: `${CHANNEL_CATEGORIES[c.category]?.emoji ?? ""} ${c.name}` } : null;
+  };
+  const visible = (items ?? []).filter((p) => !isWorking(p)).filter((p) =>
     filter === "all" ? true : filter === "none" ? !p.channelId || !byId.has(p.channelId) : p.channelId === filter,
   );
 
@@ -66,6 +118,38 @@ export default function Home() {
           {notice.text}
           <button onClick={() => setNotice(null)} className="text-white/40 hover:text-white">✕</button>
         </div>
+      )}
+
+      {created && (!createdItem || isCreating(createdItem)) && (
+        <div className="panel p-3 mb-4 text-sm flex flex-wrap items-center gap-x-4 gap-y-2 border-amber-400/40">
+          <span className="text-amber-200">
+            «{createdItem?.name ?? "Tu video"}» se está creando en segundo plano. Puedes seguir creando otros videos.
+          </span>
+          <Link href={`/proyectos/${created}`} className="text-white/60 hover:text-white underline">Ver progreso</Link>
+          <Link href="/proyectos/nuevo" className="btn-primary !py-1 text-xs">+ Crear otro video</Link>
+          <button onClick={() => setCreated(null)} className="ml-auto text-white/40 hover:text-white">✕</button>
+        </div>
+      )}
+      {finished.map((f) => (
+        <div key={f.id + f.text} className="panel p-3 mb-2 text-sm flex items-center gap-3 text-emerald-300">
+          {f.text}
+          <Link href={`/proyectos/${f.id}`} className="text-white/60 hover:text-white underline">Abrir</Link>
+          <button onClick={() => setFinished((x) => x.filter((y) => y !== f))} className="ml-auto text-white/40 hover:text-white">✕</button>
+        </div>
+      ))}
+
+      {working.length > 0 && (
+        <section className="mb-10">
+          <h2 className="text-lg font-semibold mb-1 flex items-center gap-2">
+            En progreso <span className="text-sm font-normal text-white/40">· {working.length}</span>
+          </h2>
+          <p className="text-white/50 text-sm mb-3">Se crean y renderizan en segundo plano: puedes cerrar el editor o crear otros videos mientras tanto.</p>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
+            {working.map((p) => (
+              <ProjectCard key={p.id} p={p} channelChip={chipFor(p)} deleting={deleting === p.id} onDelete={remove} />
+            ))}
+          </div>
+        </section>
       )}
 
       <div className="flex items-end justify-between mb-4">
@@ -133,21 +217,12 @@ export default function Home() {
           <Link href="/proyectos/nuevo" className="btn-primary">Crear el primero</Link>
         </div>
       ) : visible.length === 0 ? (
-        <p className="text-white/40 text-sm">No hay videos en este filtro.</p>
+        <p className="text-white/40 text-sm">{working.length && filter === "all" ? "Tus videos aparecerán aquí cuando terminen." : "No hay videos en este filtro."}</p>
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
-          {visible.map((p) => {
-            const c = p.channelId ? byId.get(p.channelId) : undefined;
-            return (
-              <ProjectCard
-                key={p.id}
-                p={p}
-                channelChip={c ? { href: `/canales/${c.id}`, label: `${CHANNEL_CATEGORIES[c.category]?.emoji ?? ""} ${c.name}` } : null}
-                deleting={deleting === p.id}
-                onDelete={remove}
-              />
-            );
-          })}
+          {visible.map((p) => (
+            <ProjectCard key={p.id} p={p} channelChip={chipFor(p)} deleting={deleting === p.id} onDelete={remove} />
+          ))}
         </div>
       )}
     </main>

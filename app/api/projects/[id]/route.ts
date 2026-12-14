@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { readProject, updateProject } from "@/lib/store";
 import { deleteProject } from "@/lib/delete";
+import { resumeStalePipelines } from "@/lib/pipeline";
 import { normalizeScenes } from "@/lib/scenes";
-import { HIGHLIGHT_KINDS, HIGHLIGHT_POSITIONS, type Highlight, type Project } from "@/lib/types";
+import { HIGHLIGHT_KINDS, HIGHLIGHT_POSITIONS, musicTracks, type Highlight, type Music, type Project } from "@/lib/types";
 
 export const runtime = "nodejs";
 
@@ -10,6 +11,7 @@ type Ctx = { params: Promise<{ id: string }> };
 
 export async function GET(_req: Request, { params }: Ctx) {
   const { id } = await params;
+  void resumeStalePipelines();
   const p = await readProject(id);
   if (!p) return NextResponse.json({ error: "not found" }, { status: 404 });
   return NextResponse.json(p);
@@ -27,7 +29,7 @@ export async function PUT(req: Request, { params }: Ctx) {
       if (Array.isArray(body.scenes)) p.scenes = normalizeScenes(body.scenes, p.audio.duration, p.words);
       if (body.subtitles) p.subtitles = { ...p.subtitles, ...body.subtitles };
       if (body.brand) p.brand = { ...p.brand, ...body.brand };
-      if (body.music) p.music = { ...p.music, ...body.music };
+      if (body.music) p.music = cleanMusic({ ...p.music, ...body.music }, id);
       if (Array.isArray(body.highlights)) p.highlights = cleanHighlights(body.highlights, p.audio.duration);
       if (body.look) p.look = { ...p.look, ...body.look, palette: { ...p.look.palette, ...(body.look.palette ?? {}) } };
     });
@@ -59,4 +61,15 @@ export async function DELETE(_req: Request, { params }: Ctx) {
   } catch (e) {
     return NextResponse.json({ ok: false, error: (e as Error).message }, { status: 500 });
   }
+}
+
+/** Music from the editor: only this project's own audio files, at most 30 tracks, sane volumes. */
+function cleanMusic(m: Music, id: string): Music {
+  const own = `/api/files/${id}/`;
+  const tracks = musicTracks(m)
+    .filter((t) => t.src.startsWith(own) && !t.src.includes(".."))
+    .slice(0, 30)
+    .map((t) => ({ src: t.src, name: typeof t.name === "string" ? t.name.slice(0, 200) : undefined, duration: Number(t.duration) > 0 ? Number(t.duration) : 0 }));
+  const vol = (v: unknown, d: number) => (typeof v === "number" && v >= 0 && v <= 1 ? v : d);
+  return { tracks, volume: vol(m.volume, 0.25), duckVolume: vol(m.duckVolume, 0.08) };
 }

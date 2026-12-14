@@ -2,7 +2,9 @@
 // Usage: node scripts/render.mjs <projectId> <baseUrl>
 // Progress is written to data/projects/<id>/render.json.
 import fs from "node:fs/promises";
+import { unlinkSync, readFileSync } from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import { bundle } from "@remotion/bundler";
 import { renderMedia, selectComposition } from "@remotion/renderer";
 
@@ -41,6 +43,61 @@ async function state(s, force = false) {
   }
 }
 
+// ---- One render at a time -------------------------------------------------------------------
+// Remotion already uses every core, and all renders share the bundle folder, so renders take turns
+// through a lock file holding the owner's pid. Waiting renders show "queued". A lock whose process
+// died (crash, reboot) is taken over.
+const lockFile = path.join(dataDir, ".render-lock");
+let ownsLock = false;
+
+function pidAlive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e?.code === "EPERM";
+  }
+}
+
+async function acquireRenderLock() {
+  for (;;) {
+    try {
+      await fs.writeFile(lockFile, JSON.stringify({ pid: process.pid, projectId }), { flag: "wx" });
+      ownsLock = true;
+      return;
+    } catch (e) {
+      if (e?.code !== "EEXIST") throw e;
+    }
+    let holder = null;
+    try {
+      holder = JSON.parse(await fs.readFile(lockFile, "utf8"));
+    } catch {
+      // Half-written or just removed: try again right away.
+    }
+    if (holder && !pidAlive(holder.pid)) {
+      await fs.rm(lockFile, { force: true });
+      continue;
+    }
+    if (!(await projectExists())) process.exit(0); // deleted while waiting
+    await state({ status: "queued", progress: 0 }, true);
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
+
+function releaseRenderLock() {
+  if (!ownsLock) return;
+  ownsLock = false;
+  try {
+    const holder = JSON.parse(readFileSync(lockFile, "utf8"));
+    if (holder.pid === process.pid) unlinkSync(lockFile);
+  } catch {
+    // already gone
+  }
+}
+process.on("exit", releaseRenderLock);
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => process.exit(1));
+
 function absolutize(value) {
   if (typeof value === "string") return value.startsWith("/api/files/") ? baseUrl + value : value;
   if (Array.isArray(value)) return value.map(absolutize);
@@ -51,6 +108,8 @@ function absolutize(value) {
 }
 
 try {
+  await acquireRenderLock();
+  // Read the project only once it is our turn, so edits made while queued are rendered.
   const project = JSON.parse(await fs.readFile(path.join(dir, "project.json"), "utf8"));
   const inputProps = absolutize({
     audio: project.audio,
@@ -70,7 +129,14 @@ try {
     onProgress: (p) => state({ status: "bundling", progress: p / 100 }),
   });
 
-  const composition = await selectComposition({ serveUrl, id: "MyTake", inputProps });
+  // Speed (measured on a 60 s video, M-series Mac: 66 s → 24 s):
+  // - gl "angle": Chrome draws through the GPU (Metal), so blur/filters/transforms stop costing CPU.
+  // - concurrency: one tab per core but one (renders run one at a time, see the lock above).
+  // - hardwareAcceleration: H.264 encoded by the Mac's media engine (VideoToolbox). It takes a
+  //   bitrate instead of CRF; falls back to x264 by itself where unavailable.
+  const chromiumOptions = { gl: process.env.MYTAKE_RENDER_GL || "angle" };
+  const concurrency = Number(process.env.MYTAKE_RENDER_CONCURRENCY) || Math.max(1, os.cpus().length - 1);
+  const composition = await selectComposition({ serveUrl, id: "MyTake", inputProps, chromiumOptions });
   // Render outside the project folder so a delete mid-render can't be undone by the renderer.
   const tmpDir = path.join(dataDir, ".renders");
   await fs.mkdir(tmpDir, { recursive: true });
@@ -79,8 +145,11 @@ try {
     composition,
     serveUrl,
     codec: "h264",
-    crf: 20,
+    hardwareAcceleration: "if-possible",
+    videoBitrate: process.env.MYTAKE_RENDER_BITRATE || "8M",
     audioCodec: "aac",
+    chromiumOptions,
+    concurrency,
     outputLocation: tmpOut,
     inputProps,
     timeoutInMilliseconds: 120000,

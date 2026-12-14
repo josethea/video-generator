@@ -3,7 +3,11 @@
 import { useCallback, useEffect, useState } from "react";
 import type { RenderState } from "@/lib/types";
 
-export function ExportBar({ projectId, saving }: { projectId: string; saving: boolean }) {
+const ACTIVE: RenderState["status"][] = ["queued", "bundling", "rendering"];
+
+/** Renders run in their own process: the user can leave the editor and follow progress on the home page. */
+export function ExportBar({ projectId, projectName, saving }: { projectId: string; projectName?: string; saving: boolean }) {
+  const downloadName = mp4Name(projectName);
   const [state, setState] = useState<RenderState>({ status: "idle", progress: 0 });
   const [err, setErr] = useState("");
 
@@ -19,7 +23,7 @@ export function ExportBar({ projectId, saving }: { projectId: string; saving: bo
     let t: ReturnType<typeof setTimeout>;
     const loop = async () => {
       const s = await poll();
-      if (!stop && (s.status === "bundling" || s.status === "rendering")) t = setTimeout(loop, 1000);
+      if (!stop && ACTIVE.includes(s.status)) t = setTimeout(loop, 1000);
     };
     loop();
     return () => {
@@ -32,20 +36,20 @@ export function ExportBar({ projectId, saving }: { projectId: string; saving: bo
     setErr("");
     const r = await fetch(`/api/projects/${projectId}/render`, { method: "POST" });
     if (!r.ok) return setErr((await r.json()).error);
-    setState({ status: "bundling", progress: 0 });
+    setState({ status: "queued", progress: 0 });
     const loop = async () => {
       const s = await poll();
-      if (s.status === "bundling" || s.status === "rendering") setTimeout(loop, 1000);
+      if (ACTIVE.includes(s.status)) setTimeout(loop, 1000);
     };
     setTimeout(loop, 800);
   };
 
-  const busy = state.status === "bundling" || state.status === "rendering";
+  const busy = ACTIVE.includes(state.status);
   return (
     <div className="flex items-center gap-3 text-sm">
       {busy && (
         <div className="flex items-center gap-2 text-xs text-white/60">
-          {state.status === "bundling" ? "Preparando…" : `Renderizando ${Math.round(state.progress * 100)}%`}
+          {state.status === "queued" ? "En cola para render…" : state.status === "bundling" ? "Preparando…" : `Renderizando ${Math.round(state.progress * 100)}%`}
           <div className="w-32 h-1.5 bg-white/10 rounded overflow-hidden">
             <div className="h-full bg-amber-400 transition-all" style={{ width: `${Math.round(state.progress * 100)}%` }} />
           </div>
@@ -54,7 +58,7 @@ export function ExportBar({ projectId, saving }: { projectId: string; saving: bo
       {state.status === "error" && <span className="text-xs text-red-400 max-w-80 truncate" title={state.error}>Render falló: {state.error}</span>}
       {err && <span className="text-xs text-red-400">{err}</span>}
       {state.status === "done" && state.output && (
-        <a className="btn" href={`${state.output}?download=1`}>
+        <a className="btn" href={`${state.output}?download=${encodeURIComponent(downloadName)}`}>
           ⬇ Descargar MP4
         </a>
       )}
@@ -63,4 +67,10 @@ export function ExportBar({ projectId, saving }: { projectId: string; saving: bo
       </button>
     </div>
   );
+}
+
+/** File name for a downloaded MP4: the project name, safe for every OS. */
+export function mp4Name(name?: string) {
+  const base = (name ?? "").normalize("NFC").replace(/[\\/:*?"<>|\x00-\x1f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
+  return `${base || "video"}.mp4`;
 }

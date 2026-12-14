@@ -66,6 +66,20 @@ La página de inicio muestra qué herramientas faltan. Los proyectos se guardan 
   - si un proveedor se queda sin cupo, sigue con el otro;
   - si se quedan sin cupo los dos, espera y lo indica en pantalla.
 
+### Más cupo para varios videos en paralelo
+
+Con varios videos a la vez, el cupo gratuito se gasta antes:
+- Pexels: 200 búsquedas por hora y 20 000 al mes.
+- Pixabay: 100 búsquedas por minuto.
+
+La vía correcta es pedir el aumento, que es gratis:
+- **Pexels** quita los límites a las apps que cumplen sus términos; escríbeles desde [pexels.com/api](https://www.pexels.com/api/).
+- **Pixabay** sube el límite a integraciones con caché, como esta; pídelo en [pixabay.com/api/docs](https://pixabay.com/api/docs/).
+
+La app no rota varias API keys para esquivar el límite, porque Pexels corta el acceso a quien intenta saltárselo. Lo que sí hace:
+- Guarda las búsquedas en caché 24 h, compartida entre videos, así que dos videos con la misma búsqueda gastan cupo una sola vez.
+- Si una fuente se queda sin cupo, pasa a Openverse o Wikimedia.
+
 ## La IA elige la fuente de cada escena
 
 No hay orden de fuentes que configurar. Al dividir el guion, Claude o Codex deciden para cada escena de dónde sale su imagen o video, entre las fuentes **disponibles** (las que no tienen API key no se ofrecen):
@@ -116,6 +130,28 @@ Google cerró su API de búsqueda de imágenes a clientes nuevos y se apaga el 1
 3. El servidor la descarga al proyecto. Bloquea redes privadas, limita a 40 MB y sigue como máximo 5 redirecciones.
 
 Algunos sitios (p. ej. Wikimedia) rechazan las descargas automáticas. En ese caso, descarga la imagen y arrástrala.
+
+## Música de fondo
+
+Puedes elegir varias pistas al crear el video, o en la pestaña «Música» del editor, y ordenarlas con ↑ ↓:
+- **Varias pistas:** suenan en ese orden y la lista se repite hasta el final (1 → 2 → 3 → 1 → 2 …).
+- **Una sola pista:** se repite en bucle.
+
+En cada cambio de pista hay un fundido corto, y el volumen baja solo mientras hablas (ducking).
+
+## Varios videos a la vez
+
+Al pulsar «Crear video» vuelves al inicio y el video se arma en segundo plano, así que puedes crear el siguiente enseguida. En el inicio, «En progreso» muestra cada video que se está creando («Paso 2 de 3 · Creando escenas», con el detalle) y cada render («Renderizando 47 %», «En cola para render»). Cuando algo termina aparece un aviso, y la tarjeta muestra «MP4 listo» con el botón para descargar, ya nombrado como el proyecto.
+
+- **Turnos:** para que la CPU no se reparta entre todos y vaya todo más lento:
+  - Whisper transcribe un video a la vez;
+  - la IA divide escenas de hasta dos videos a la vez;
+  - Remotion renderiza un video a la vez, con un lock en `data/.render-lock`.
+  - El resto espera con el mensaje «En cola…».
+- **Velocidad de render:** se usan la GPU del Mac (Chrome con `gl: angle`), un proceso por núcleo y el codificador H.264 por hardware (VideoToolbox, 8 Mbps). En un video de 60 s pasó de 66 s a 24 s. Se ajusta con `MYTAKE_RENDER_CONCURRENCY`, `MYTAKE_RENDER_BITRATE` y `MYTAKE_RENDER_GL` en `.env.local`.
+- **Render:** corre en su propio proceso, así que sigue aunque cierres el editor o se reinicie el servidor.
+- **Reinicio del servidor:** si se reinicia a mitad de una creación, el video continúa solo desde donde iba en cuanto abres el inicio.
+- **Borrar:** borrar un video en cola o en progreso lo detiene y libera su turno.
 
 ## Borrar proyectos
 

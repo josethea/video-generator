@@ -83,6 +83,17 @@ Todas las búsquedas (`keywords` y `query`) se escriben en inglés, también la 
 
 - **Sin IA y en inglés:** las búsquedas se arman solo con nombres propios; las palabras clave genéricas salen del transcript y pueden quedar en su idioma.
 
+### Completar las escenas de Google en lote
+
+Arriba del editor, junto a «N escenas esperan imagen de Google», hay dos botones:
+
+- **⬇ Búsquedas JSON** descarga `[{ "sceneId": 10, "searchTerm": "..." }, ...]`. Contiene solo las escenas pendientes, y `sceneId` es el número de escena que ves en la lista.
+- **⬆ Importar ZIP** sube un ZIP con una imagen por escena, nombrada con su número: `10.jpg`, `5.png`, `12.webp`… También valen `010.jpg`, `scene_10.jpg`, `escena-10.png` o el id interno (`s_xxxx.jpg`), y las carpetas dentro del ZIP.
+  - Se aceptan JPG, PNG, WebP, GIF y AVIF; el formato se comprueba por el contenido, no por la extensión.
+  - Cada imagen se asigna a su escena con el encuadre de Google, y la escena deja de estar pendiente.
+  - Lo que no encaja se lista al lado: una escena que no existe, un archivo que no es imagen o un duplicado.
+  - Los números se leen con el orden actual de escenas. Si divides o unes escenas después de exportar, vuelve a exportar.
+
 ### Encuadre de las imágenes de Google
 
 Las imágenes de una escena de Google Imágenes se muestran con **Blurred Background Fill + Framed Image Overlay**: la misma imagen, ampliada y desenfocada, rellena el 16:9 y encima va la imagen completa, sin recortar, con marco blanco y sombra. En el inspector («Encuadre de la imagen») puedes forzar pantalla completa o el encuadre enmarcado en cualquier escena con imagen.

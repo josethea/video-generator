@@ -7,6 +7,7 @@ import { VideoComposition, type CompositionProps } from "@/remotion/VideoComposi
 import { DEFAULT_LOOK, FPS, HEIGHT, WIDTH, type Highlight, type Project, type Scene } from "@/lib/types";
 import { mergeWithNext, splitSceneAt, moveBoundary } from "@/lib/scenes";
 import { reassignSceneIds } from "@/lib/highlights";
+import { exportGoogleSearches, sceneTargets } from "@/lib/google-batch";
 import { SceneList } from "./SceneList";
 import { SceneInspector } from "./SceneInspector";
 import { Timeline } from "./Timeline";
@@ -27,6 +28,9 @@ export function Editor({ id }: { id: string }) {
   const [tab, setTab] = useState<Tab>("scene");
   const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving" | "error">("saved");
   const [time, setTime] = useState(0);
+  const [zipBusy, setZipBusy] = useState(false);
+  const [zipMsg, setZipMsg] = useState("");
+  const zipInput = useRef<HTMLInputElement>(null);
   const playerRef = useRef<PlayerRef>(null);
   const dirty = useRef(false);
   const router = useRouter();
@@ -215,6 +219,52 @@ export function Editor({ id }: { id: string }) {
     seek(next.start + 0.01);
   };
 
+  /** Download the pending Google scenes as [{ sceneId, searchTerm }] (sceneId = scene number). */
+  const exportSearches = () => {
+    const items = exportGoogleSearches(project.scenes);
+    const blob = new Blob([JSON.stringify(items, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(project.name || "proyecto").replace(/[^\w\-]+/g, "_")}-google-searches.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+
+  /** Upload a ZIP of images named by scene number and put each one in its scene. */
+  const importZip = async (file: File) => {
+    setZipBusy(true);
+    setZipMsg("");
+    try {
+      const fd = new FormData();
+      fd.set("file", file);
+      fd.set("targets", JSON.stringify(sceneTargets(project.scenes)));
+      const r = await fetch(`/api/projects/${project.id}/import-zip`, { method: "POST", body: fd });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) return setZipMsg(d.error || `Error ${r.status}`);
+      const assigned = (d.assigned ?? []) as { sceneId: string; asset: Scene["asset"] }[];
+      const bySid = new Map(assigned.map((x) => [x.sceneId, x.asset]));
+      if (bySid.size) {
+        update((p) => ({
+          ...p,
+          scenes: p.scenes.map((s) => {
+            const asset = bySid.get(s.id);
+            return asset ? { ...s, asset, mediaType: "image", pendingGoogle: false } : s;
+          }),
+        }));
+      }
+      const skipped = (d.skipped ?? []) as { name: string; reason: string }[];
+      setZipMsg(
+        `${bySid.size} ${bySid.size === 1 ? "imagen asignada" : "imágenes asignadas"}` +
+          (skipped.length ? ` · ${skipped.length} omitida${skipped.length === 1 ? "" : "s"}: ${skipped.slice(0, 4).map((x) => `${x.name} (${x.reason})`).join("; ")}${skipped.length > 4 ? "…" : ""}` : ""),
+      );
+    } catch (e) {
+      setZipMsg(`No se pudo importar: ${(e as Error).message}`);
+    } finally {
+      setZipBusy(false);
+      if (zipInput.current) zipInput.current.value = "";
+    }
+  };
+
   return (
     <div className="h-[calc(100vh-3.5rem)] flex flex-col">
       <div className="h-12 border-b border-white/10 flex items-center gap-3 px-4">
@@ -239,6 +289,27 @@ export function Editor({ id }: { id: string }) {
             }}
           >
             {pendingGoogle.length} escena{pendingGoogle.length === 1 ? " espera" : "s esperan"} imagen de Google →
+          </button>
+        )}
+        {pendingGoogle.length > 0 && (
+          <button className="btn !py-1 !px-2 text-xs whitespace-nowrap" onClick={exportSearches} title="Descargar un JSON con sceneId y searchTerm de cada escena pendiente">
+            ⬇ Búsquedas JSON
+          </button>
+        )}
+        {(pendingGoogle.length > 0 || zipMsg) && (
+          <button
+            className="btn !py-1 !px-2 text-xs whitespace-nowrap"
+            disabled={zipBusy}
+            onClick={() => zipInput.current?.click()}
+            title="Subir un ZIP con imágenes nombradas por número de escena (p. ej. 10.jpg)"
+          >
+            {zipBusy ? "Importando…" : "⬆ Importar ZIP"}
+          </button>
+        )}
+        <input ref={zipInput} type="file" accept=".zip,application/zip" className="hidden" onChange={(e) => e.target.files?.[0] && importZip(e.target.files[0])} />
+        {zipMsg && (
+          <button className="text-xs text-white/60 truncate min-w-0 text-left" title={`${zipMsg} (clic para ocultar)`} onClick={() => setZipMsg("")}>
+            {zipMsg}
           </button>
         )}
         <div className="ml-auto shrink-0 flex items-center gap-2">

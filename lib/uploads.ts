@@ -6,7 +6,7 @@ import { newId } from "./scenes";
 
 const ALLOWED: Record<string, string[]> = {
   audio: [".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".webm", ".mp4"],
-  image: [".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg"],
+  image: [".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".svg"],
   video: [".mp4", ".mov", ".webm", ".m4v"],
 };
 

@@ -14,6 +14,11 @@ export function pendingGoogleScenes(scenes: Scene[]) {
   return scenes.filter((s) => s.pendingGoogle && !s.asset);
 }
 
+/** Scenes with no media that are not Google scenes: no automatic source found anything for them. */
+export function missingMediaScenes(scenes: Scene[]) {
+  return scenes.filter((s) => !s.asset && !s.pendingGoogle);
+}
+
 export function searchTermFor(scene: Scene) {
   return (scene.query?.trim() || scene.keywords.join(" ").trim() || scene.text.trim()).replace(/\s+/g, " ");
 }

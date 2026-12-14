@@ -17,7 +17,14 @@ export type Asset = {
   duration?: number;
   credit?: string;
   pageUrl?: string;
+  /** Brought in by hand from Google Images (pasted, or in the Google ZIP): framed like a Google scene. */
+  origin?: "google";
 };
+
+/** Media taken from Google Images / the web by the user: pasted, imported by URL, or from the ZIP. */
+export function isGoogleAsset(a: Asset | undefined) {
+  return !!a && (a.origin === "google" || a.provider === "web");
+}
 
 /** Source the AI chose for a scene (provider + media type). */
 export type SourceProvider = "pexels" | "pixabay" | "openverse" | "wikimedia" | "brave" | "google";
@@ -260,7 +267,7 @@ export type Scene = {
 
 export type SceneFraming = "auto" | "fill" | "framed";
 export const FRAMING_LABELS: Record<SceneFraming, string> = {
-  auto: "Automático (enmarcada si viene de Google)",
+  auto: "Automático (enmarcada si la imagen viene de Google)",
   fill: "Pantalla completa",
   framed: "Enmarcada sobre fondo desenfocado",
 };
@@ -272,7 +279,7 @@ export const FRAMING_LABELS: Record<SceneFraming, string> = {
 export function framingFor(scene: Pick<Scene, "framing" | "source" | "asset">): "fill" | "framed" {
   if (scene.asset?.type !== "image") return "fill";
   if (scene.framing === "fill" || scene.framing === "framed") return scene.framing;
-  return scene.source?.provider === "google" ? "framed" : "fill";
+  return isGoogleAsset(scene.asset) || scene.source?.provider === "google" ? "framed" : "fill";
 }
 
 export type SubtitlePreset = "karaoke" | "word" | "block" | "none";

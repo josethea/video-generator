@@ -87,7 +87,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     assigned.push({
       sceneId,
       file: name,
-      asset: { id: newId("up"), provider: "upload", type: "image", src: saved.url, thumb: saved.url, credit: base },
+      asset: { id: newId("up"), provider: "upload", type: "image", src: saved.url, thumb: saved.url, credit: base, origin: "google" },
     });
   }
   return NextResponse.json({ assigned, skipped });

@@ -7,7 +7,7 @@ import { VideoComposition, type CompositionProps } from "@/remotion/VideoComposi
 import { DEFAULT_LOOK, FPS, HEIGHT, WIDTH, type Highlight, type Project, type Scene } from "@/lib/types";
 import { mergeWithNext, splitSceneAt, moveBoundary } from "@/lib/scenes";
 import { reassignSceneIds } from "@/lib/highlights";
-import { exportGoogleSearches, sceneTargets } from "@/lib/google-batch";
+import { exportGoogleSearches, missingMediaScenes, pendingGoogleScenes, sceneTargets } from "@/lib/google-batch";
 import { SceneList } from "./SceneList";
 import { SceneInspector } from "./SceneInspector";
 import { Timeline } from "./Timeline";
@@ -208,16 +208,21 @@ export function Editor({ id }: { id: string }) {
   if (project.status !== "ready") return <Processing project={project} onRetry={reload} onDelete={removeProject} />;
 
   const durationInFrames = Math.max(1, Math.ceil(project.audio.duration * FPS));
-  const pendingGoogle = project.scenes.filter((s) => s.pendingGoogle && !s.asset);
-  /** Jump to the next scene waiting for a Google image (after the selected one, wrapping around). */
-  const goNextPending = () => {
-    if (!pendingGoogle.length) return;
+  const pendingGoogle = pendingGoogleScenes(project.scenes);
+  const missingMedia = missingMediaScenes(project.scenes);
+  /** Jump to the next scene of the list after the selected one (wrapping around). */
+  const goNextIn = (list: Scene[]) => {
+    if (!list.length) return;
     const from = selectedScene ? selectedScene.start : -1;
-    const next = pendingGoogle.find((s) => s.start > from) ?? pendingGoogle[0];
+    const next = list.find((s) => s.start > from) ?? list[0];
     setSelected(next.id);
     setTab("scene");
     seek(next.start + 0.01);
   };
+  /** Jump to the next scene waiting for a Google image. */
+  const goNextPending = () => goNextIn(pendingGoogle);
+  /** Jump to the next scene no source found media for. */
+  const goNextMissing = () => goNextIn(missingMedia);
 
   /** Download the pending Google scenes as [{ sceneId, searchTerm }] (sceneId = scene number). */
   const exportSearches = () => {
@@ -291,12 +296,21 @@ export function Editor({ id }: { id: string }) {
             {pendingGoogle.length} escena{pendingGoogle.length === 1 ? " espera" : "s esperan"} imagen de Google →
           </button>
         )}
+        {missingMedia.length > 0 && (
+          <button
+            className="text-xs text-orange-300 hover:text-orange-200 whitespace-nowrap"
+            title="Ninguna fuente automática encontró un recurso para estas escenas: búscalo o súbelo desde el panel de la escena (o en el ZIP, con el número de escena). Clic: ir a la siguiente."
+            onClick={goNextMissing}
+          >
+            {missingMedia.length} escena{missingMedia.length === 1 ? "" : "s"} sin medio →
+          </button>
+        )}
         {pendingGoogle.length > 0 && (
           <button className="btn !py-1 !px-2 text-xs whitespace-nowrap" onClick={exportSearches} title="Descargar un JSON con sceneId y searchTerm de cada escena pendiente">
             ⬇ Búsquedas JSON
           </button>
         )}
-        {(pendingGoogle.length > 0 || zipMsg) && (
+        {(pendingGoogle.length > 0 || missingMedia.length > 0 || zipMsg) && (
           <button
             className="btn !py-1 !px-2 text-xs whitespace-nowrap"
             disabled={zipBusy}
@@ -389,6 +403,8 @@ export function Editor({ id }: { id: string }) {
                 onWordsChange={(words) => update((p) => ({ ...p, words }))}
                 pendingGoogleLeft={pendingGoogle.length}
                 onNextPending={goNextPending}
+                missingLeft={missingMedia.length}
+                onNextMissing={goNextMissing}
                 highlightsSlot={
                   <HighlightsPanel
                     highlights={project.highlights ?? []}

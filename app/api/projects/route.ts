@@ -6,6 +6,7 @@ import { probeDuration } from "@/lib/whisper";
 import { resumeStalePipelines, startPipeline } from "@/lib/pipeline";
 import { readRenderState } from "@/lib/render-state";
 import { newId } from "@/lib/scenes";
+import { missingMediaScenes, pendingGoogleScenes } from "@/lib/google-batch";
 import { readChannel } from "@/lib/channels";
 import {
   DEFAULT_BRAND,
@@ -48,7 +49,9 @@ export async function GET() {
         steps: 3,
         duration: p.audio.duration,
         scenes: p.scenes.length,
-        pendingGoogle: p.scenes.filter((s) => s.pendingGoogle && !s.asset).length,
+        pendingGoogle: pendingGoogleScenes(p.scenes).length,
+        // Only once the stock step is over: while it runs, empty scenes are still being filled.
+        missingMedia: p.status === "ready" ? missingMediaScenes(p.scenes).length : 0,
         thumb: p.scenes.find((s) => s.asset)?.asset?.thumb,
         render,
         rendered: render.status === "done",

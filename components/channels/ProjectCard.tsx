@@ -19,6 +19,8 @@ export type ProjectItem = {
   duration: number;
   scenes: number;
   pendingGoogle?: number;
+  /** Scenes left without media (no source found anything), once the video is ready. */
+  missingMedia?: number;
   thumb?: string;
   render?: Pick<RenderState, "status" | "progress" | "output" | "error">;
   rendered: boolean;
@@ -112,6 +114,11 @@ export function ProjectCard({
               {!!p.pendingGoogle && (
                 <span className="shrink-0 text-violet-300">
                   · {p.pendingGoogle} {p.pendingGoogle === 1 ? "espera" : "esperan"} imagen de Google
+                </span>
+              )}
+              {!!p.missingMedia && (
+                <span className="shrink-0 text-orange-300" title="Ninguna fuente encontró un recurso: complétalas en el editor">
+                  · {p.missingMedia} sin medio
                 </span>
               )}
             </div>

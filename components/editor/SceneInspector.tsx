@@ -46,6 +46,8 @@ export function SceneInspector({
   highlightsSlot,
   pendingGoogleLeft = 0,
   onNextPending,
+  missingLeft = 0,
+  onNextMissing,
 }: {
   project: Project;
   scene: Scene;
@@ -58,6 +60,9 @@ export function SceneInspector({
   /** Other scenes still waiting for a Google image, and how to jump to the next one. */
   pendingGoogleLeft?: number;
   onNextPending?: () => void;
+  /** Scenes no automatic source found media for, and how to jump to the next one. */
+  missingLeft?: number;
+  onNextMissing?: () => void;
 }) {
   // Specific sources (people, places…) search the AI's proper-name query; generic stock, the English keywords.
   const [query, setQuery] = useState(() =>
@@ -108,7 +113,8 @@ export function SceneInspector({
     onChange({ asset: d.asset, mediaType: a.type, alternatives: results, ...(searchIn === "stock" ? { keywords: query.split(/\s+/).filter(Boolean).slice(0, 4) } : {}) });
   };
 
-  const upload = async (file: File) => {
+  /** fromGoogle: pasted from the clipboard (Google Images) → framed like a Google scene. */
+  const upload = async (file: File, fromGoogle = false) => {
     setPicking("upload");
     const fd = new FormData();
     fd.set("file", file);
@@ -117,7 +123,7 @@ export function SceneInspector({
     const d = await r.json();
     setPicking(null);
     if (!r.ok) return setMsg(d.error);
-    onChange({ asset: d.asset, mediaType: d.asset.type });
+    onChange({ asset: fromGoogle ? { ...d.asset, origin: "google" } : d.asset, mediaType: d.asset.type });
   };
 
   const importUrl = async (url: string) => {
@@ -146,7 +152,7 @@ export function SceneInspector({
       const file = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/") || f.type.startsWith("video/"));
       if (file) {
         e.preventDefault();
-        return void handlers.current.upload(file);
+        return void handlers.current.upload(file, true);
       }
       const text = e.clipboardData?.getData("text/plain")?.trim() ?? "";
       if (/^(https?:\/\/|data:image\/)/i.test(text)) {
@@ -233,8 +239,21 @@ export function SceneInspector({
           >
             Abrir Google Imágenes ↗
           </a>
-          <PasteZone accent busy={picking === "web" || picking === "upload"} onFile={upload} onUrl={importUrl} />
+          <PasteZone accent busy={picking === "web" || picking === "upload"} onFile={(f) => upload(f, true)} onUrl={importUrl} />
         </section>
+      )}
+      {!scene.pendingGoogle && !scene.asset && (
+        <section className="rounded-md border border-orange-400/40 bg-orange-500/10 p-3 space-y-1">
+          <div className="text-orange-200 text-sm font-medium">Esta escena no tiene medio</div>
+          <p className="text-xs text-white/60">
+            Ninguna fuente encontró un recurso. Prueba otra búsqueda o fuente abajo, súbelo tú o pega una imagen.
+          </p>
+        </section>
+      )}
+      {missingLeft > (!scene.pendingGoogle && !scene.asset ? 1 : 0) && onNextMissing && (
+        <button className="btn w-full -mt-2 text-orange-200 border-orange-400/40" onClick={onNextMissing}>
+          Siguiente escena sin medio ({missingLeft}) →
+        </button>
       )}
       {!scene.pendingGoogle && pendingGoogleLeft > 0 && onNextPending && (
         <button className="btn w-full -mt-2 text-violet-200 border-violet-400/40" onClick={onNextPending}>
@@ -302,7 +321,7 @@ export function SceneInspector({
       </section>
 
       <WebImport keywords={query} busy={picking === "web"} onImportUrl={importUrl}>
-        <PasteZone busy={picking === "web" || picking === "upload"} onFile={upload} onUrl={importUrl} />
+        <PasteZone busy={picking === "web" || picking === "upload"} onFile={(f) => upload(f, true)} onUrl={importUrl} />
       </WebImport>
 
       <section className="grid grid-cols-2 gap-3">

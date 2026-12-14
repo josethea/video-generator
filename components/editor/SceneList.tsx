@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef } from "react";
-import { sourceLabel, type Highlight, type Scene } from "@/lib/types";
+import { isGoogleAsset, sourceLabel, type Highlight, type Scene } from "@/lib/types";
 import { highlightsInScene } from "@/lib/highlights";
 
 const NO_HIGHLIGHTS: Highlight[] = [];
@@ -11,6 +11,7 @@ function sourceText(s: Scene) {
   const planned = `IA: ${sourceLabel(s.source!)}`;
   const a = s.asset;
   if (!a) return `${planned} · sin resultados`;
+  if (isGoogleAsset(a)) return s.source!.provider === "google" ? planned : `${planned} → Google`;
   if (a.provider === "upload") return `${planned} → propio`;
   if (a.provider === "web") return `${planned} → web`;
   const used = sourceLabel({ provider: a.provider, type: a.type });
@@ -61,8 +62,8 @@ export const SceneList = memo(function SceneList({
             ) : s.asset?.type === "video" ? (
               <video src={s.asset.src} muted preload="metadata" className="w-full h-full object-cover" />
             ) : (
-              <div className={`w-full h-full grid place-items-center text-[10px] ${s.pendingGoogle ? "text-violet-300 bg-violet-500/10" : "text-white/30"}`}>
-                {s.pendingGoogle ? "Google" : "sin recurso"}
+              <div className={`w-full h-full grid place-items-center text-[10px] ${s.pendingGoogle ? "text-violet-300 bg-violet-500/10" : "text-orange-300 bg-orange-500/10"}`}>
+                {s.pendingGoogle ? "Google" : "sin medio"}
               </div>
             )}
             {s.asset?.type === "video" && <span className="absolute bottom-0.5 right-1 text-[9px] bg-black/70 px-1 rounded">VID</span>}
@@ -86,6 +87,8 @@ export const SceneList = memo(function SceneList({
             </div>
             {s.pendingGoogle && !s.asset ? (
               <div className="text-[10px] text-violet-300">● Elegir en Google Imágenes</div>
+            ) : !s.asset ? (
+              <div className="text-[10px] text-orange-300">● Sin medio: búscalo o súbelo</div>
             ) : s.source ? (
               <div className="text-[10px] text-white/35">{sourceText(s)}</div>
             ) : null}

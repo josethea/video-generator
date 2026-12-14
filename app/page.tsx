@@ -50,7 +50,13 @@ export default function Home() {
           for (const p of d) {
             const o = before.get(p.id);
             if (!o) continue;
-            if (isCreating(o) && p.status === "ready") done.push({ id: p.id, text: `«${p.name}» está listo para editar.` });
+            if (isCreating(o) && p.status === "ready") {
+              const todo = [
+                p.pendingGoogle ? `${p.pendingGoogle} con imagen de Google pendiente` : "",
+                p.missingMedia ? `${p.missingMedia} sin medio` : "",
+              ].filter(Boolean);
+              done.push({ id: p.id, text: `«${p.name}» está listo para editar.${todo.length ? ` Faltan escenas: ${todo.join(" y ")}.` : ""}` });
+            }
             if (isCreating(o) && p.status === "error") done.push({ id: p.id, text: `«${p.name}» falló al crearse.` });
             if (isRendering(o) && p.render?.status === "done") done.push({ id: p.id, text: `El MP4 de «${p.name}» está listo.` });
             if (isRendering(o) && p.render?.status === "error") done.push({ id: p.id, text: `El render de «${p.name}» falló.` });

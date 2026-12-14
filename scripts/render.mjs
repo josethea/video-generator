@@ -2,7 +2,8 @@
 // Usage: node scripts/render.mjs <projectId> <baseUrl>
 // Progress is written to data/projects/<id>/render.json.
 import fs from "node:fs/promises";
-import { unlinkSync, readFileSync } from "node:fs";
+import { unlinkSync, readFileSync, createReadStream } from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import os from "node:os";
 import { bundle } from "@remotion/bundler";
@@ -41,6 +42,67 @@ async function state(s, force = false) {
     }
     throw e;
   }
+}
+
+// ---- Media server ------------------------------------------------------------------------------
+// Chrome and Remotion's frame extractor fetch every clip, image and audio file of the video. They
+// used to come from the Next dev server, which also serves the editor, the home page polling and
+// the autosaves: a download that stalled there for 2 minutes failed the whole render with a
+// delayRender() timeout. This process serves /api/files/<project>/<path> itself, straight from disk.
+const TYPES = {
+  ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".m4v": "video/mp4",
+  ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".aac": "audio/aac", ".ogg": "audio/ogg", ".flac": "audio/flac",
+  ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif",
+  ".avif": "image/avif", ".svg": "image/svg+xml",
+};
+const projectsDir = path.join(dataDir, "projects");
+
+async function handleMedia(req, res) {
+  const cors = { "Access-Control-Allow-Origin": "*", "Accept-Ranges": "bytes" };
+  const m = /^\/api\/files\/([^/]+)\/(.+)$/.exec(new URL(req.url, "http://x").pathname);
+  if (!m) return res.writeHead(404, cors).end();
+  const base = path.join(projectsDir, decodeURIComponent(m[1]));
+  const file = path.resolve(base, ...m[2].split("/").map(decodeURIComponent));
+  if (!base.startsWith(projectsDir + path.sep) || !file.startsWith(base + path.sep) || path.basename(file) === "project.json") {
+    return res.writeHead(403, cors).end();
+  }
+  let size;
+  try {
+    const st = await fs.stat(file);
+    if (!st.isFile()) throw new Error();
+    size = st.size;
+  } catch {
+    return res.writeHead(404, cors).end();
+  }
+  const headers = { ...cors, "Content-Type": TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream" };
+  const r = /bytes=(\d*)-(\d*)/.exec(req.headers.range ?? "");
+  let start = 0;
+  let end = size - 1;
+  let status = 200;
+  if (r && (r[1] || r[2])) {
+    start = r[1] ? parseInt(r[1], 10) : Math.max(0, size - parseInt(r[2], 10));
+    end = r[1] && r[2] ? Math.min(parseInt(r[2], 10), size - 1) : size - 1;
+    if (start > end) return res.writeHead(416, { ...cors, "Content-Range": `bytes */${size}` }).end();
+    status = 206;
+    headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
+  }
+  headers["Content-Length"] = String(end - start + 1);
+  res.writeHead(status, headers);
+  if (req.method === "HEAD" || size === 0) return res.end();
+  createReadStream(file, { start, end }).on("error", () => res.destroy()).pipe(res);
+}
+
+function startMediaServer() {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      handleMedia(req, res).catch(() => res.headersSent ? res.destroy() : res.writeHead(500).end());
+    });
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.unref();
+      resolve(`http://127.0.0.1:${server.address().port}`);
+    });
+  });
 }
 
 // ---- One render at a time -------------------------------------------------------------------
@@ -98,29 +160,40 @@ function releaseRenderLock() {
 process.on("exit", releaseRenderLock);
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => process.exit(1));
 
-function absolutize(value) {
-  if (typeof value === "string") return value.startsWith("/api/files/") ? baseUrl + value : value;
-  if (Array.isArray(value)) return value.map(absolutize);
+function absolutize(value, origin) {
+  if (typeof value === "string") return value.startsWith("/api/files/") ? origin + value : value;
+  if (Array.isArray(value)) return value.map((v) => absolutize(v, origin));
   if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, absolutize(v)]));
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, absolutize(v, origin)]));
   }
   return value;
 }
+
+/** A frame that never arrived: worth one more try (a transient stall), unlike a broken project. */
+const isTimeout = (e) => /delayRender|timed? ?out|timeout/i.test(String(e?.message ?? e));
 
 try {
   await acquireRenderLock();
   // Read the project only once it is our turn, so edits made while queued are rendered.
   const project = JSON.parse(await fs.readFile(path.join(dir, "project.json"), "utf8"));
-  const inputProps = absolutize({
-    audio: project.audio,
-    words: project.words,
-    scenes: project.scenes.map((s) => ({ ...s, alternatives: [] })),
-    subtitles: project.subtitles,
-    brand: project.brand,
-    music: project.music,
-    highlights: Array.isArray(project.highlights) ? project.highlights : [],
-    look: project.look,
+  // Own media server; the app's URL only if it can't start.
+  const mediaOrigin = await startMediaServer().catch((e) => {
+    console.error("[render] media server failed, using the app server:", e);
+    return baseUrl;
   });
+  const inputProps = absolutize(
+    {
+      audio: project.audio,
+      words: project.words,
+      scenes: project.scenes.map((s) => ({ ...s, alternatives: [] })),
+      subtitles: project.subtitles,
+      brand: project.brand,
+      music: project.music,
+      highlights: Array.isArray(project.highlights) ? project.highlights : [],
+      look: project.look,
+    },
+    mediaOrigin,
+  );
 
   await state({ status: "bundling", progress: 0 }, true);
   const serveUrl = await bundle({
@@ -141,7 +214,7 @@ try {
   const tmpDir = path.join(dataDir, ".renders");
   await fs.mkdir(tmpDir, { recursive: true });
   const tmpOut = path.join(tmpDir, `${projectId}.mp4`);
-  await renderMedia({
+  const render = () => renderMedia({
     composition,
     serveUrl,
     codec: "h264",
@@ -155,6 +228,14 @@ try {
     timeoutInMilliseconds: 120000,
     onProgress: ({ progress }) => state({ status: "rendering", progress }),
   });
+  try {
+    await render();
+  } catch (e) {
+    if (!isTimeout(e) || !(await projectExists())) throw e;
+    console.error("[render] a frame timed out, retrying once:", e?.message ?? e);
+    await state({ status: "rendering", progress: 0 }, true);
+    await render();
+  }
   if (!(await projectExists())) {
     await fs.rm(tmpOut, { force: true });
     process.exit(0);

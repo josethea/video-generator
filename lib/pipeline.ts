@@ -320,10 +320,15 @@ async function runPipeline(id: string, signal: AbortSignal) {
     await Promise.all(Array.from({ length: STOCK_WORKERS }, worker));
   }
 
-  const pendingGoogle = (await readProject(id))!.scenes.filter((s) => s.pendingGoogle && !s.asset).length;
+  const finalScenes = (await readProject(id))!.scenes;
+  const pendingGoogle = finalScenes.filter((s) => s.pendingGoogle && !s.asset).length;
+  const missingMedia = finalScenes.filter((s) => !s.asset && !s.pendingGoogle).length;
   const notes = [
     !anyStock ? "No hay ninguna fuente automática disponible: añade recursos a mano o configura .env.local." : "",
     pendingGoogle ? `${pendingGoogle} escena${pendingGoogle === 1 ? " espera" : "s esperan"} una imagen de Google Imágenes.` : "",
+    missingMedia && anyStock
+      ? `${missingMedia} escena${missingMedia === 1 ? " quedó" : "s quedaron"} sin medio: ninguna fuente encontró resultados.`
+      : "",
   ].filter(Boolean);
   await setStatus(id, "ready", notes.join(" ") || undefined);
 }

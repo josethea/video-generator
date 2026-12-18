@@ -1,3 +1,5 @@
+import path from "node:path";
+import fs from "node:fs/promises";
 import { NextResponse } from "next/server";
 import { cleanChoice } from "@/lib/ai-models";
 import { dirSize, listProjects, projectDir, readBrandPreset, saveProject } from "@/lib/store";
@@ -85,6 +87,14 @@ export async function POST(req: Request) {
   const subtitlePresetRaw = form.get("subtitlePreset");
   const subtitlePreset = (["karaoke", "word", "block", "none"].includes(String(subtitlePresetRaw)) ? subtitlePresetRaw : null) as SubtitlePreset | null;
   const savedAudio = await saveUpload(id, "media", audio, "narration", true);
+  // Optional narration text: corrects the subtitles and highlights (see lib/script-align.ts).
+  const script = String(form.get("script") ?? "")
+    .replace(/\r/g, "")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, 200_000);
+  if (script) await fs.writeFile(path.join(projectDir(id), "media", "script.txt"), script);
   // Background music: any number of tracks, kept in the order chosen (played 1 → 2 → … and repeated).
   const tracks: MusicTrack[] = [];
   const musicFiles = form.getAll("music").filter((m): m is File => m instanceof File && m.size > 0).slice(0, 30);
@@ -118,6 +128,7 @@ export async function POST(req: Request) {
     look: structuredClone(preset.look),
     highlights: [],
     audio: { src: savedAudio.url, duration: 0 },
+    ...(script ? { script } : {}),
     words: [],
     scenes: [],
     subtitles: { ...subtitles },

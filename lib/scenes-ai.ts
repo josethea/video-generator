@@ -87,7 +87,7 @@ const KIND_HELP: Record<HighlightKind, string> = {
   phrase: 'a short impact word/phrase (1-4 words). {"kind":"phrase","text":"Nunca lo encontraron"}',
 };
 
-function buildPrompt(words: Word[], language: string, preset: ChannelPreset, available: SourceProvider[]) {
+function buildPrompt(words: Word[], language: string, preset: ChannelPreset, available: SourceProvider[], fromScript = false) {
   const lines: string[] = [];
   // Compact transcript: one line per ~12 words, each prefixed with the index of its first word
   for (let i = 0; i < words.length; i += 12) {
@@ -121,7 +121,11 @@ ${kinds.map((k) => `  * ${k} (${HIGHLIGHT_LABELS[k]}): ${KIND_HELP[k]}`).join("\
 
   return `You are a video editor building a faceless YouTube video from a voice-over.
 The transcript below (language: ${language || "auto"}) has ${words.length} words, indexed from 0.
-Each line starts with [n] = index of its first word, then the words, then the time of that first word.
+Each line starts with [n] = index of its first word, then the words, then the time of that first word.${
+    fromScript
+      ? "\nThe words come from the author's own script (timed against the audio): names, numbers and spelling are correct, copy them exactly as written in every text you write."
+      : ""
+  }
 
 Split the WHOLE transcript into consecutive visual scenes. YOU decide the rhythm from the narration:
 - Start a new scene where the visual idea or the subject changes, always at a sentence or clause boundary.
@@ -192,10 +196,11 @@ export async function splitWithAI(
   available: SourceProvider[],
   log: (msg: string) => void,
   signal?: AbortSignal,
+  fromScript = false,
 ): Promise<{ ranges: SceneRange[]; highlights: RawHighlight[]; engine: string } | null> {
   if (preferred === "none" || words.length === 0) return null;
   const res = await askAI({
-    prompt: buildPrompt(words, language, preset, available),
+    prompt: buildPrompt(words, language, preset, available, fromScript),
     preferred,
     parse: (json) => parseAnswer(json, words.length, available),
     log: (_m, engine, attempt) => log(`Dividiendo en escenas y detectando textos destacados con ${engine} (intento ${attempt})…`),

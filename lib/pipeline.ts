@@ -3,6 +3,7 @@ import { ProjectGoneError, listProjects, projectDir, readProject, updateProject,
 import { withSlot } from "./slots";
 import { transcribe, probeDuration } from "./whisper";
 import { splitWithAI } from "./scenes-ai";
+import { alignScript } from "./script-align";
 import { applyStyleRotation, fallbackSplit, scenesFromWordRanges } from "./scenes";
 import { buildHighlights, heuristicHighlights } from "./highlights";
 import { downloadAsset, searchStock, stockConfigured } from "./stock";
@@ -209,9 +210,20 @@ async function runPipeline(id: string, signal: AbortSignal) {
       },
     );
     if (words.length === 0) throw new Error("Whisper no encontró voz en el audio.");
+    // The author's text, if given: its words (names, numbers, punctuation) with Whisper's timings.
+    let finalWords = words;
+    let scriptAlign: Project["scriptAlign"];
+    if (project.script?.trim()) {
+      await setStatus(id, "transcribing", "Alineando la transcripción con tu texto de narración…");
+      const r = alignScript(words, project.script);
+      scriptAlign = { matched: r.matched, total: r.total, applied: r.applied };
+      if (r.applied) finalWords = r.words;
+    }
     await updateProject(id, (p) => {
-      p.words = words;
+      p.words = finalWords;
       p.audio.duration = duration;
+      if (scriptAlign) p.scriptAlign = scriptAlign;
+      else delete p.scriptAlign;
     });
   }
 
@@ -231,7 +243,16 @@ async function runPipeline(id: string, signal: AbortSignal) {
       p.sceneAI === "none" ? null : () => setStatus(id, "scening", "En cola para la IA: otros videos están dividiendo sus escenas…"),
       async () => {
         if (p.sceneAI !== "none") await setStatus(id, "scening", "Dividiendo el guion en escenas…");
-        return splitWithAI(words, lang, choice, preset, available, (m) => void setStatus(id, "scening", m).catch(() => {}), signal);
+        return splitWithAI(
+          words,
+          lang,
+          choice,
+          preset,
+          available,
+          (m) => void setStatus(id, "scening", m).catch(() => {}),
+          signal,
+          !!p.scriptAlign?.applied,
+        );
       },
     );
     // Without AI, sources are picked by rules in the stock step (heuristicSource).
@@ -320,10 +341,17 @@ async function runPipeline(id: string, signal: AbortSignal) {
     await Promise.all(Array.from({ length: STOCK_WORKERS }, worker));
   }
 
-  const finalScenes = (await readProject(id))!.scenes;
+  const finalProject = (await readProject(id))!;
+  const finalScenes = finalProject.scenes;
+  const sa = finalProject.scriptAlign;
   const pendingGoogle = finalScenes.filter((s) => s.pendingGoogle && !s.asset).length;
   const missingMedia = finalScenes.filter((s) => !s.asset && !s.pendingGoogle).length;
   const notes = [
+    sa
+      ? sa.applied
+        ? `Subtítulos alineados con tu texto (${sa.matched} de ${sa.total} palabras coinciden).`
+        : `Tu texto no coincide con el audio (${Math.round((100 * sa.matched) / Math.max(1, sa.total))} %): se usó la transcripción de Whisper.`
+      : "",
     !anyStock ? "No hay ninguna fuente automática disponible: añade recursos a mano o configura .env.local." : "",
     pendingGoogle ? `${pendingGoogle} escena${pendingGoogle === 1 ? " espera" : "s esperan"} una imagen de Google Imágenes.` : "",
     missingMedia && anyStock

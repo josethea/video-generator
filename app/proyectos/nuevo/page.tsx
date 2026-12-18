@@ -34,6 +34,8 @@ function NewProject() {
   const [channelId, setChannelId] = useState(params.get("canal") ?? "");
   const [audio, setAudio] = useState<File | null>(null);
   const [music, setMusic] = useState<File[]>([]);
+  const [script, setScript] = useState("");
+  const [scriptMsg, setScriptMsg] = useState("");
   const [name, setName] = useState("");
   const [language, setLanguage] = useState("es");
   const [ai, setAI] = useState<AIChoice>({ engine: "claude" });
@@ -79,6 +81,7 @@ function NewProject() {
     const fd = new FormData();
     fd.set("audio", audio);
     for (const m of music) fd.append("music", m);
+    if (script.trim()) fd.set("script", script);
     fd.set("name", name);
     fd.set("language", language);
     fd.set("sceneAI", ai.engine);
@@ -171,6 +174,7 @@ function NewProject() {
         <section className="panel p-5 space-y-4">
           <h2 className="font-medium">1 · Narración</h2>
           <Drop file={audio} onFile={setAudio} accept="audio/*,video/mp4" label="Arrastra tu audio (mp3, wav, m4a…)" />
+          <ScriptInput value={script} onChange={setScript} msg={scriptMsg} setMsg={setScriptMsg} />
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="label">Nombre del video</label>
@@ -301,5 +305,48 @@ function Drop({ file, onFile, accept, label, small }: { file: File | null; onFil
         <span className="text-white/50">{label} o haz clic</span>
       )}
     </label>
+  );
+}
+
+/** Optional narration text: pasted or read from a .txt/.md. Its words replace Whisper's in the subtitles. */
+function ScriptInput({ value, onChange, msg, setMsg }: { value: string; onChange: (v: string) => void; msg: string; setMsg: (m: string) => void }) {
+  const words = value.trim() ? value.trim().split(/\s+/).length : 0;
+  const load = async (f: File) => {
+    setMsg("");
+    if (!/\.(txt|md|markdown|text)$/i.test(f.name) && !f.type.startsWith("text/")) return setMsg("Usa un archivo de texto (.txt o .md).");
+    if (f.size > 2_000_000) return setMsg("El archivo es demasiado grande.");
+    onChange((await f.text()).replace(/\r/g, ""));
+    setMsg(`Cargado «${f.name}».`);
+  };
+  return (
+    <div
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        const f = e.dataTransfer.files[0];
+        if (f) {
+          e.preventDefault();
+          void load(f);
+        }
+      }}
+    >
+      <div className="flex items-baseline justify-between gap-3">
+        <label className="label">Texto de la narración (opcional)</label>
+        <label className="text-xs text-amber-300 hover:text-amber-200 cursor-pointer whitespace-nowrap">
+          o sube un .txt / .md
+          <input type="file" accept=".txt,.md,.markdown,text/plain,text/markdown" className="hidden" onChange={(e) => e.target.files?.[0] && load(e.target.files[0])} />
+        </label>
+      </div>
+      <textarea
+        className="input min-h-28 text-sm leading-snug"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="Pega aquí el guion que leíste en el audio…"
+      />
+      <p className="text-[11px] text-white/40 mt-1">
+        {words > 0 ? `${words} palabras · ` : ""}
+        Corrige los subtítulos y los textos destacados: los tiempos los pone el audio y las palabras, tu texto (nombres, cifras, tildes y
+        puntuación).{msg ? ` ${msg}` : ""}
+      </p>
+    </div>
   );
 }

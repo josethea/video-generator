@@ -385,6 +385,10 @@ export type Project = {
   /** Textos destacados detectados por la IA o añadidos a mano. */
   highlights: Highlight[];
   audio: { src: string; duration: number };
+  /** The author's narration text: its words replace Whisper's (with Whisper's timings). */
+  script?: string;
+  /** How the script matched the audio; applied=false → Whisper's words were kept. */
+  scriptAlign?: { matched: number; total: number; applied: boolean };
   words: Word[];
   scenes: Scene[];
   subtitles: SubtitleStyle;

@@ -8,6 +8,7 @@ import type { Asset } from "@/lib/types";
 import { EXT, MAX_BYTES, fetchMedia, sniff } from "@/lib/safe-fetch";
 import { blockedDomains } from "@/lib/blocked-domains-store";
 import { isBlockedUrl } from "@/lib/blocked-domains";
+import { probeDuration } from "@/lib/whisper";
 
 export const runtime = "nodejs";
 
@@ -71,6 +72,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       credit: source,
       pageUrl,
     };
+    if (info.type === "video") {
+      const duration = await probeDuration(path.join(dir, name)).catch(() => 0);
+      if (duration) asset.duration = duration;
+    }
     return NextResponse.json({ asset });
   } catch (e) {
     const msg = (e as Error).name === "TimeoutError" ? "El sitio tardó demasiado en responder." : (e as Error).message;

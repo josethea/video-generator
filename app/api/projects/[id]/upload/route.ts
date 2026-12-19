@@ -40,5 +40,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     thumb: kind === "image" ? saved.url : "",
     credit: file.name,
   };
+  if (kind === "video") {
+    const duration = await probeDuration(saved.path).catch(() => 0);
+    if (duration) asset.duration = duration;
+  }
   return NextResponse.json({ asset });
 }

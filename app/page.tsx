@@ -8,7 +8,7 @@ import { ProjectCard, deleteProjectRequest, fmtBytes, isCreating, isRendering, i
 import { CHANNEL_CATEGORIES } from "@/lib/channel-presets";
 import type { Channel } from "@/lib/types";
 
-type Health = Record<"ffmpeg" | "whisper" | "model" | "claude" | "codex" | "pexels" | "pixabay", boolean>;
+type Health = Record<"ffmpeg" | "whisper" | "model" | "vad" | "claude" | "codex" | "pexels" | "pixabay", boolean>;
 type ChannelItem = Channel & { videoCount: number };
 /** "all", "none" (sin canal) or a channel id. */
 type Filter = string;
@@ -250,6 +250,7 @@ function HealthBar({ h }: { h: Health }) {
   const items: [string, boolean, string][] = [
     ["ffmpeg", h.ffmpeg, "brew install ffmpeg"],
     ["Whisper", h.whisper && h.model, "brew install whisper-cpp + modelo en models/"],
+    ["Silencios (VAD)", h.vad, "opcional: descarga models/ggml-silero-v5.1.2.bin (ver README); sin él se usa ffmpeg"],
     ["Claude CLI", h.claude, "instala Claude Code y haz login"],
     ["Codex CLI", h.codex, "opcional"],
     ["Pexels", h.pexels, "PEXELS_API_KEY en .env.local"],

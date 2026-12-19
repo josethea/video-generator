@@ -79,6 +79,17 @@ export const VideoComposition: React.FC<CompositionProps> = (props) => {
   );
 };
 
+/**
+ * A clip shorter than its scene plays slower so it lasts the whole scene instead of freezing on its
+ * last frame; clips as long as the scene or longer keep their normal speed. `shown` includes the
+ * transition lead, when the clip is already on screen.
+ */
+export function slowMotionRate(clip: number | undefined, shown: number) {
+  if (!clip || clip <= 0 || shown <= clip) return 1;
+  // a hair of margin so the last frame is never reached before the cut
+  return Math.max(0.05, (clip - 0.05) / shown);
+}
+
 const CLAMP = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const;
 
 const SceneClip: React.FC<{ scene: Scene; lead: number; dipIn: number; dipOut: number; grade: ColorGrade }> = ({
@@ -89,7 +100,7 @@ const SceneClip: React.FC<{ scene: Scene; lead: number; dipIn: number; dipOut: n
   grade,
 }) => {
   const frame = useCurrentFrame();
-  const { durationInFrames, width } = useVideoConfig();
+  const { durationInFrames, width, fps } = useVideoConfig();
   const p = durationInFrames > 1 ? frame / (durationInFrames - 1) : 0;
 
   let transform = "";
@@ -137,11 +148,12 @@ const SceneClip: React.FC<{ scene: Scene; lead: number; dipIn: number; dipOut: n
 
   const media: React.CSSProperties = { width: "100%", height: "100%", objectFit: "cover", transform };
   const asset = scene.asset;
+  const rate = asset?.type === "video" ? slowMotionRate(asset.duration, durationInFrames / fps) : 1;
   return (
     <AbsoluteFill style={outer}>
       <Graded grade={grade}>
         {asset?.type === "video" ? (
-          <OffthreadVideo src={asset.src} muted style={media} />
+          <OffthreadVideo src={asset.src} muted style={media} playbackRate={rate} />
         ) : asset?.type === "image" && framingFor(scene) === "framed" ? (
           <FramedImage src={asset.src} p={p} motion={scene.motion} />
         ) : asset?.type === "image" ? (

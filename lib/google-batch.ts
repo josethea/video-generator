@@ -27,6 +27,11 @@ export function exportGoogleSearches(scenes: Scene[]): GoogleSearchItem[] {
   return scenes.flatMap((s, i) => (s.pendingGoogle && !s.asset ? [{ sceneId: i + 1, searchTerm: searchTermFor(s) }] : []));
 }
 
+/** Same JSON shape for the scenes with no media (not Google ones): numbers as shown in the editor. */
+export function exportMissingSearches(scenes: Scene[]): GoogleSearchItem[] {
+  return scenes.flatMap((s, i) => (!s.asset && !s.pendingGoogle ? [{ sceneId: i + 1, searchTerm: searchTermFor(s) }] : []));
+}
+
 /** Number → internal id for every scene ({"1": "s_ab12", ...}), plus each id mapped to itself. */
 export function sceneTargets(scenes: Scene[]): Record<string, string> {
   const t: Record<string, string> = {};

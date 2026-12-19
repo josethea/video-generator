@@ -1,4 +1,6 @@
 export type Word = { text: string; start: number; end: number };
+/** A pause in the narration (seconds). */
+export type Silence = { start: number; end: number };
 
 export type AssetType = "image" | "video";
 export type Provider = "pexels" | "pixabay" | "openverse" | "wikimedia" | "brave" | "upload" | "web";
@@ -263,6 +265,8 @@ export type Scene = {
   pendingGoogle?: boolean;
   /** How the image fills the frame; "auto" (default) = framed for Google images, fill otherwise. */
   framing?: SceneFraming;
+  /** Piece k (1, 2…) of a longer scene split to the 6-s limit: the stock step takes its k-th result. */
+  splitPart?: number;
 };
 
 export type SceneFraming = "auto" | "fill" | "framed";
@@ -357,6 +361,8 @@ export type RenderState = {
   progress: number;
   output?: string;
   error?: string;
+  /** What the render is on right now, e.g. "parte 3 de 13" or "preparando clips pesados 4/39". */
+  detail?: string;
   updatedAt?: string;
 };
 
@@ -389,6 +395,8 @@ export type Project = {
   script?: string;
   /** How the script matched the audio; applied=false → Whisper's words were kept. */
   scriptAlign?: { matched: number; total: number; applied: boolean };
+  /** Pauses detected in the audio (Silero VAD + energy); scene cuts fall inside them. */
+  silences?: Silence[];
   words: Word[];
   scenes: Scene[];
   subtitles: SubtitleStyle;

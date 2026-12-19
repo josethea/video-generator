@@ -86,18 +86,23 @@ export async function askAI<T>(opts: {
   if (preferred === "none") return null;
   const order: ("claude" | "codex")[] = preferred === "codex" ? ["codex", "claude"] : ["claude", "codex"];
   for (const engine of order) {
+    // The chosen model/effort only apply to the chosen engine; the fallback engine uses its defaults.
+    const o: RunOpts = engine === preferred ? { model: choice.model, effort: choice.effort } : {};
+    const label = choiceLabel(engine, engine === preferred ? choice : undefined);
     for (let attempt = 1; attempt <= attempts; attempt++) {
+      const t0 = Date.now();
       try {
-        // The chosen model/effort only apply to the chosen engine; the fallback engine uses its defaults.
-        const o: RunOpts = engine === preferred ? { model: choice.model, effort: choice.effort } : {};
-        const label = choiceLabel(engine, engine === preferred ? choice : undefined);
         log?.(`Consultando a ${label} (intento ${attempt})…`, label, attempt);
         const text = engine === "claude" ? await askClaude(prompt, signal, timeoutMs, o) : await askCodex(prompt, signal, timeoutMs, o);
         return { value: parse(extractJson(text)), engine, label };
       } catch (e) {
         if (signal?.aborted) throw e;
-        console.warn(`[ai-cli] ${engine} attempt ${attempt} failed:`, (e as Error).message);
+        const secs = Math.round((Date.now() - t0) / 1000);
+        console.warn(`[ai-cli] ${label} attempt ${attempt} failed after ${secs}s:`, (e as Error).message);
         if ((e as NodeJS.ErrnoException).code === "ENOENT") break; // CLI not installed
+        // A timeout means the request is too slow for this model: the same request would time out
+        // again, so go straight to the other engine instead of waiting once more.
+        if (/timed out/i.test((e as Error).message)) break;
       }
     }
   }

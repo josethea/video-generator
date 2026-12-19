@@ -7,7 +7,7 @@ import { VideoComposition, type CompositionProps } from "@/remotion/VideoComposi
 import { DEFAULT_LOOK, FPS, HEIGHT, WIDTH, type Highlight, type Project, type Scene } from "@/lib/types";
 import { mergeWithNext, splitSceneAt, moveBoundary } from "@/lib/scenes";
 import { reassignSceneIds } from "@/lib/highlights";
-import { exportGoogleSearches, missingMediaScenes, pendingGoogleScenes, sceneTargets } from "@/lib/google-batch";
+import { exportGoogleSearches, exportMissingSearches, missingMediaScenes, pendingGoogleScenes, sceneTargets } from "@/lib/google-batch";
 import { SceneList } from "./SceneList";
 import { SceneInspector } from "./SceneInspector";
 import { Timeline } from "./Timeline";
@@ -31,6 +31,9 @@ export function Editor({ id }: { id: string }) {
   const [zipBusy, setZipBusy] = useState(false);
   const [zipMsg, setZipMsg] = useState("");
   const zipInput = useRef<HTMLInputElement>(null);
+  /** Which button opened the file picker: the Google scenes' ZIP or the no-media scenes' ZIP. */
+  const zipKind = useRef<"google" | "missing">("google");
+  const [zipBusyKind, setZipBusyKind] = useState<"google" | "missing" | null>(null);
   const playerRef = useRef<PlayerRef>(null);
   const dirty = useRef(false);
   const router = useRouter();
@@ -224,25 +227,38 @@ export function Editor({ id }: { id: string }) {
   /** Jump to the next scene no source found media for. */
   const goNextMissing = () => goNextIn(missingMedia);
 
-  /** Download the pending Google scenes as [{ sceneId, searchTerm }] (sceneId = scene number). */
-  const exportSearches = () => {
-    const items = exportGoogleSearches(project.scenes);
+  /**
+   * Download [{ sceneId, searchTerm }] (sceneId = scene number) for the pending Google scenes or for
+   * the scenes with no media.
+   */
+  const exportSearches = (kind: "google" | "missing") => {
+    const items = kind === "google" ? exportGoogleSearches(project.scenes) : exportMissingSearches(project.scenes);
     const blob = new Blob([JSON.stringify(items, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `${(project.name || "proyecto").replace(/[^\w\-]+/g, "_")}-google-searches.json`;
+    a.download = `${(project.name || "proyecto").replace(/[^\w\-]+/g, "_")}-${kind === "google" ? "google" : "sin-medio"}-searches.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   };
+  const pickZip = (kind: "google" | "missing") => {
+    zipKind.current = kind;
+    zipInput.current?.click();
+  };
 
-  /** Upload a ZIP of images named by scene number and put each one in its scene. */
+  /**
+   * Upload a ZIP of images named by scene number and put each one in its scene. The no-media ZIP
+   * only fills scenes that still have no media: it never replaces what another scene already has.
+   */
   const importZip = async (file: File) => {
+    const kind = zipKind.current;
     setZipBusy(true);
+    setZipBusyKind(kind);
     setZipMsg("");
     try {
       const fd = new FormData();
       fd.set("file", file);
       fd.set("targets", JSON.stringify(sceneTargets(project.scenes)));
+      if (kind === "missing") fd.set("only", JSON.stringify(missingMediaScenes(project.scenes).map((s) => s.id)));
       const r = await fetch(`/api/projects/${project.id}/import-zip`, { method: "POST", body: fd });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) return setZipMsg(d.error || `Error ${r.status}`);
@@ -259,6 +275,7 @@ export function Editor({ id }: { id: string }) {
       }
       const skipped = (d.skipped ?? []) as { name: string; reason: string }[];
       setZipMsg(
+        (kind === "missing" ? "Sin medio: " : "Google: ") +
         `${bySid.size} ${bySid.size === 1 ? "imagen asignada" : "imágenes asignadas"}` +
           (skipped.length ? ` · ${skipped.length} omitida${skipped.length === 1 ? "" : "s"}: ${skipped.slice(0, 4).map((x) => `${x.name} (${x.reason})`).join("; ")}${skipped.length > 4 ? "…" : ""}` : ""),
       );
@@ -266,6 +283,7 @@ export function Editor({ id }: { id: string }) {
       setZipMsg(`No se pudo importar: ${(e as Error).message}`);
     } finally {
       setZipBusy(false);
+      setZipBusyKind(null);
       if (zipInput.current) zipInput.current.value = "";
     }
   };
@@ -278,47 +296,54 @@ export function Editor({ id }: { id: string }) {
           value={project.name}
           onChange={(e) => update((p) => ({ ...p, name: e.target.value }))}
         />
-        <span className="text-xs text-white/40 whitespace-nowrap">
+        <span className="text-xs text-white/40 whitespace-nowrap truncate min-w-0">
           {saveState === "saved" ? "Guardado" : saveState === "saving" ? "Guardando…" : saveState === "error" ? "Error al guardar" : "Cambios sin guardar"}
           {project.sceneAIUsed ? ` · escenas: ${project.sceneAIUsed}` : ""}
           {` · ${(project.highlights ?? []).length} texto${(project.highlights ?? []).length === 1 ? "" : "s"} destacado${(project.highlights ?? []).length === 1 ? "" : "s"}`}
         </span>
         {pendingGoogle.length > 0 && (
-          <button
-            className="text-xs text-violet-300 hover:text-violet-200 whitespace-nowrap"
-            title="Ir a la siguiente escena pendiente"
-            onClick={() => {
-              setSelected(pendingGoogle[0].id);
-              setTab("scene");
-              seek(pendingGoogle[0].start + 0.01);
-            }}
-          >
-            {pendingGoogle.length} escena{pendingGoogle.length === 1 ? " espera" : "s esperan"} imagen de Google →
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0 rounded-md border border-violet-400/30 bg-violet-500/10 pl-2 pr-1 py-0.5">
+            <button
+              className="text-xs text-violet-300 hover:text-violet-200 whitespace-nowrap"
+              title={`${pendingGoogle.length} escena${pendingGoogle.length === 1 ? " espera" : "s esperan"} imagen de Google. Clic: ir a la siguiente.`}
+              onClick={goNextPending}
+            >
+              {pendingGoogle.length} de Google →
+            </button>
+            <button className="btn !py-0.5 !px-1.5 text-xs whitespace-nowrap" onClick={() => exportSearches("google")} title="Descargar un JSON con sceneId y searchTerm de cada escena de Google pendiente">
+              ⬇ JSON
+            </button>
+            <button
+              className="btn !py-0.5 !px-1.5 text-xs whitespace-nowrap"
+              disabled={zipBusy}
+              onClick={() => pickZip("google")}
+              title="Subir un ZIP con las imágenes de Google nombradas por número de escena (p. ej. 10.jpg)"
+            >
+              {zipBusyKind === "google" ? "Importando…" : "⬆ ZIP"}
+            </button>
+          </div>
         )}
         {missingMedia.length > 0 && (
-          <button
-            className="text-xs text-orange-300 hover:text-orange-200 whitespace-nowrap"
-            title="Ninguna fuente automática encontró un recurso para estas escenas: búscalo o súbelo desde el panel de la escena (o en el ZIP, con el número de escena). Clic: ir a la siguiente."
-            onClick={goNextMissing}
-          >
-            {missingMedia.length} escena{missingMedia.length === 1 ? "" : "s"} sin medio →
-          </button>
-        )}
-        {pendingGoogle.length > 0 && (
-          <button className="btn !py-1 !px-2 text-xs whitespace-nowrap" onClick={exportSearches} title="Descargar un JSON con sceneId y searchTerm de cada escena pendiente">
-            ⬇ Búsquedas JSON
-          </button>
-        )}
-        {(pendingGoogle.length > 0 || missingMedia.length > 0 || zipMsg) && (
-          <button
-            className="btn !py-1 !px-2 text-xs whitespace-nowrap"
-            disabled={zipBusy}
-            onClick={() => zipInput.current?.click()}
-            title="Subir un ZIP con imágenes nombradas por número de escena (p. ej. 10.jpg)"
-          >
-            {zipBusy ? "Importando…" : "⬆ Importar ZIP"}
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0 rounded-md border border-orange-400/30 bg-orange-500/10 pl-2 pr-1 py-0.5">
+            <button
+              className="text-xs text-orange-300 hover:text-orange-200 whitespace-nowrap"
+              title="Ninguna fuente automática encontró (o pudo descargar) un recurso para estas escenas. Clic: ir a la siguiente."
+              onClick={goNextMissing}
+            >
+              {missingMedia.length} escena{missingMedia.length === 1 ? "" : "s"} sin medio →
+            </button>
+            <button className="btn !py-0.5 !px-1.5 text-xs whitespace-nowrap" onClick={() => exportSearches("missing")} title="Descargar un JSON con sceneId y searchTerm de cada escena sin medio">
+              ⬇ JSON
+            </button>
+            <button
+              className="btn !py-0.5 !px-1.5 text-xs whitespace-nowrap"
+              disabled={zipBusy}
+              onClick={() => pickZip("missing")}
+              title="Subir un ZIP con imágenes nombradas por número de escena (p. ej. 10.jpg). Solo se asignan a escenas que siguen sin medio."
+            >
+              {zipBusyKind === "missing" ? "Importando…" : "⬆ ZIP"}
+            </button>
+          </div>
         )}
         <input ref={zipInput} type="file" accept=".zip,application/zip" className="hidden" onChange={(e) => e.target.files?.[0] && importZip(e.target.files[0])} />
         {zipMsg && (
@@ -367,7 +392,7 @@ export function Editor({ id }: { id: string }) {
             onSeek={seek}
             onSelect={(sid) => setSelected(sid)}
             onMoveBoundary={(idx, t) => updateScenes((p) => moveBoundary(p.scenes, p.words, idx, t))}
-            onSplit={() => updateScenes((p) => splitSceneAt(p.scenes, p.words, time))}
+            onSplit={() => updateScenes((p) => splitSceneAt(p.scenes, p.words, time, p.silences ?? []))}
             onMerge={() => selectedScene && updateScenes((p) => mergeWithNext(p.scenes, p.words, selectedScene.id))}
           />
         </div>

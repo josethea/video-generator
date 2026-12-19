@@ -229,6 +229,12 @@ function NewProject() {
           <h2 className="font-medium">4 · IA para las escenas</h2>
           <AIPicker value={ai} onChange={setAI} />
           <p className="text-xs text-white/40">Usa el CLI con el que ya iniciaste sesión en el navegador; no hace falta API key. Un effort más alto piensa mejor los cortes y las fuentes, pero tarda más. Si falla, prueba el otro CLI (con su modelo por defecto) y, como último recurso, divide por frases.</p>
+          <p className="text-xs text-white/40">
+            Las narraciones largas se envían por partes de unos 7 minutos (2 a la vez), para que ningún modelo se quede sin tiempo.
+            {ai.engine === "claude" && ["high", "xhigh", "max"].includes(ai.effort ?? "") && (
+              <span className="text-amber-300/80"> Con effort {ai.effort === "high" ? "Alto" : ai.effort === "xhigh" ? "Muy alto" : "Máximo"} cada parte tarda bastante más; para videos largos, Medio suele bastar.</span>
+            )}
+          </p>
         </section>
 
         <section className="panel p-5 space-y-3">

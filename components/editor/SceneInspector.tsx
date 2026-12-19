@@ -222,6 +222,12 @@ export function SceneInspector({
             )}
           </div>
         )}
+        {scene.asset?.type === "video" && scene.asset.duration && scene.asset.duration < scene.end - scene.start && (
+          <div className="text-[11px] text-sky-300/80 mt-1">
+            Cámara lenta: el clip dura {scene.asset.duration.toFixed(1)} s y la escena {(scene.end - scene.start).toFixed(1)} s, se
+            reproduce a {Math.round((scene.asset.duration / (scene.end - scene.start)) * 100)} % de velocidad.
+          </div>
+        )}
       </div>
 
       {scene.pendingGoogle && !scene.asset && (

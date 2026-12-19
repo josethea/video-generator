@@ -1,7 +1,9 @@
 import "server-only";
 import { ProjectGoneError, listProjects, projectDir, readProject, updateProject, urlToPath } from "./store";
 import { withSlot } from "./slots";
-import { transcribe, probeDuration } from "./whisper";
+import { transcribe, probeDuration, wavPath } from "./whisper";
+import { detectSilences, snapWordsToSilences } from "./silences";
+import fs from "node:fs/promises";
 import { splitWithAI } from "./scenes-ai";
 import { alignScript } from "./script-align";
 import { applyStyleRotation, fallbackSplit, scenesFromWordRanges } from "./scenes";
@@ -106,7 +108,10 @@ export async function findStockForScene(
     const res = await searchStock(a.q, a.step.type, 5, [a.step.provider], { maxWaitMs: PIPELINE_MAX_WAIT_MS });
     for (const b of res.blocked) blocked.set(b.provider, b.retryAt);
     if (res.results.length) {
-      for (const candidate of res.results.slice(0, 3)) {
+      // Piece k of a split scene starts at the k-th result: the same clip doesn't repeat back to back.
+      const off = scene.splitPart ? scene.splitPart % res.results.length : 0;
+      const ordered = [...res.results.slice(off), ...res.results.slice(0, off)];
+      for (const candidate of ordered.slice(0, 3)) {
         try {
           const asset = await downloadAsset(projectId, candidate);
           return { asset, alternatives: res.results.slice(0, 8), usedStep: a.step };
@@ -198,7 +203,7 @@ async function runPipeline(id: string, signal: AbortSignal) {
   // 1. Transcribe
   if (project.words.length === 0) {
     // One Whisper at a time: it already uses every core, two at once just slow each other down.
-    const { duration, words } = await withSlot(
+    const { duration, words, silences } = await withSlot(
       "whisper",
       1,
       signal,
@@ -206,7 +211,16 @@ async function runPipeline(id: string, signal: AbortSignal) {
       async () => {
         await setStatus(id, "transcribing", "Transcribiendo el audio con Whisper…");
         const duration = await probeDuration(audioPath);
-        return { duration, words: await transcribe(audioPath, projectDir(id), project.language, signal) };
+        const wav = wavPath(projectDir(id));
+        try {
+          const words = await transcribe(audioPath, projectDir(id), project.language, signal, true);
+          // Where the narrator pauses: scene cuts go there (Silero VAD + energy, see lib/silences.ts).
+          await setStatus(id, "transcribing", "Detectando los silencios de la narración (Silero VAD)…");
+          const { silences } = await detectSilences(wav, duration, signal);
+          return { duration, words, silences };
+        } finally {
+          await fs.rm(wav, { force: true }).catch(() => {});
+        }
       },
     );
     if (words.length === 0) throw new Error("Whisper no encontró voz en el audio.");
@@ -219,8 +233,11 @@ async function runPipeline(id: string, signal: AbortSignal) {
       scriptAlign = { matched: r.matched, total: r.total, applied: r.applied };
       if (r.applied) finalWords = r.words;
     }
+    // Words never cover a pause: subtitles and cuts follow the voice.
+    finalWords = snapWordsToSilences(finalWords, silences);
     await updateProject(id, (p) => {
       p.words = finalWords;
+      p.silences = silences;
       p.audio.duration = duration;
       if (scriptAlign) p.scriptAlign = scriptAlign;
       else delete p.scriptAlign;
@@ -252,11 +269,15 @@ async function runPipeline(id: string, signal: AbortSignal) {
           (m) => void setStatus(id, "scening", m).catch(() => {}),
           signal,
           !!p.scriptAlign?.applied,
+          p.silences ?? [],
         );
       },
     );
     // Without AI, sources are picked by rules in the stock step (heuristicSource).
-    const split = ai ? scenesFromWordRanges(p.words, p.audio.duration, ai.ranges) : fallbackSplit(p.words, p.audio.duration);
+    const silences = p.silences ?? [];
+    const split = ai
+      ? scenesFromWordRanges(p.words, p.audio.duration, ai.ranges, silences)
+      : fallbackSplit(p.words, p.audio.duration, silences);
     // Channel style: scene i gets transitions[i % n] and motions[i % m].
     const scenes = applyStyleRotation(split, preset.transitions ?? [], preset.motions ?? []);
     const { density, kinds } = preset.highlights ?? DEFAULT_PRESET.highlights;

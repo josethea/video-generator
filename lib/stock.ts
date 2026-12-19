@@ -10,6 +10,7 @@ import { getJson, QuotaError, stockConfigured, type SearchOpts } from "./stock-h
 import { searchWebImages } from "./web-images";
 import { EXT, fetchMedia } from "./safe-fetch";
 import { blockedDomains } from "./blocked-domains-store";
+import { probeDuration } from "./whisper";
 
 type PexelsPhoto = {
   id: number;
@@ -235,7 +236,9 @@ export async function downloadAsset(projectId: string, asset: Asset): Promise<As
     await assertProjectExists(projectId); // the project may have been deleted during the download
     await fs.writeFile(dest, buf);
   }
-  return { ...asset, src: fileUrl(projectId, `assets/${name}`), remoteUrl: remote };
+  // Providers round a clip's length to whole seconds: the real one decides the slow motion.
+  const duration = asset.type === "video" ? await probeDuration(dest).catch(() => asset.duration) : asset.duration;
+  return { ...asset, src: fileUrl(projectId, `assets/${name}`), remoteUrl: remote, ...(duration ? { duration } : {}) };
 }
 
 export function newUploadAssetId() {

@@ -2,6 +2,7 @@ import "server-only";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { bin, run } from "./run";
+import { vadModelPath } from "./silences";
 import type { Word } from "./types";
 
 export function whisperModelPath() {
@@ -31,8 +32,11 @@ type WhisperJson = {
  * Transcribe with whisper.cpp. `-ml 1 -sow` makes every segment one word,
  * which gives us word-level timestamps without token merging.
  */
-export async function transcribe(audioFile: string, workDir: string, language: string, signal?: AbortSignal): Promise<Word[]> {
-  const wav = path.join(workDir, "narration.16k.wav");
+/** The 16 kHz mono WAV transcribe() makes (kept with keepWav, e.g. for the silence detection). */
+export const wavPath = (workDir: string) => path.join(workDir, "narration.16k.wav");
+
+export async function transcribe(audioFile: string, workDir: string, language: string, signal?: AbortSignal, keepWav = false): Promise<Word[]> {
+  const wav = wavPath(workDir);
   const conv = await run(bin("ffmpeg"), ["-y", "-i", audioFile, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wav], { signal });
   if (conv.code !== 0) throw new Error(`ffmpeg failed: ${conv.stderr.slice(-500)}`);
 
@@ -43,6 +47,10 @@ export async function transcribe(audioFile: string, workDir: string, language: s
 
   const outBase = path.join(workDir, "transcript");
   const args = ["-m", model, "-f", wav, "-l", language || "auto", "-ml", "1", "-sow", "-oj", "-of", outBase, "-np"];
+  // Silero VAD inside Whisper: it transcribes only the stretches with voice, so word times no longer
+  // spill over the pauses (measured: same text, same speed, words up to 0.6 s better placed).
+  const vad = vadModelPath();
+  if (await fs.access(vad).then(() => true, () => false)) args.push("--vad", "-vm", vad);
   const r = await run(bin("whisper"), args, { timeoutMs: 60 * 60 * 1000, signal });
   if (r.code !== 0) throw new Error(`whisper-cli failed: ${r.stderr.slice(-800)}`);
 
@@ -61,6 +69,6 @@ export async function transcribe(audioFile: string, workDir: string, language: s
     }
     words.push({ text, start, end });
   }
-  await fs.rm(wav, { force: true });
+  if (!keepWav) await fs.rm(wav, { force: true });
   return words;
 }

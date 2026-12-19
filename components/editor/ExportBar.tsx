@@ -49,7 +49,11 @@ export function ExportBar({ projectId, projectName, saving }: { projectId: strin
     <div className="flex items-center gap-3 text-sm">
       {busy && (
         <div className="flex items-center gap-2 text-xs text-white/60">
-          {state.status === "queued" ? "En cola para render…" : state.status === "bundling" ? "Preparando…" : `Renderizando ${Math.round(state.progress * 100)}%`}
+          {state.status === "queued"
+            ? "En cola para render…"
+            : state.status === "bundling"
+              ? `Preparando…${state.detail ? ` (${state.detail})` : ""}`
+              : `Renderizando ${Math.round(state.progress * 100)}%${state.detail ? ` · ${state.detail}` : ""}`}
           <div className="w-32 h-1.5 bg-white/10 rounded overflow-hidden">
             <div className="h-full bg-amber-400 transition-all" style={{ width: `${Math.round(state.progress * 100)}%` }} />
           </div>

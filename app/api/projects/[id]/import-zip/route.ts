@@ -17,7 +17,8 @@ type Skipped = { name: string; reason: string };
 
 /**
  * Import a ZIP of images named after scenes. Form: file (the .zip), targets (JSON {"10": "s_ab12", ...}:
- * the editor's current scene numbers and ids). Saves each matching image and returns
+ * the editor's current scene numbers and ids), optional only (JSON list of scene ids the ZIP may fill,
+ * e.g. just the scenes with no media: an image for any other scene is skipped, never replacing media). Saves each matching image and returns
  * { assigned: [{ sceneId, asset, file }], skipped: [{ name, reason }] }; the editor assigns them.
  */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -33,6 +34,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     targets = Object.fromEntries(Object.entries(raw).filter(([k, v]) => typeof v === "string" && /^[\w-]{1,40}$/.test(k)) as [string, string][]);
   } catch {
     return NextResponse.json({ error: "targets inválido" }, { status: 400 });
+  }
+
+  let only: Set<string> | null = null;
+  if (form.get("only")) {
+    try {
+      const raw = JSON.parse(String(form.get("only")));
+      if (!Array.isArray(raw)) throw new Error();
+      only = new Set(raw.filter((x): x is string => typeof x === "string"));
+    } catch {
+      return NextResponse.json({ error: "only inválido" }, { status: 400 });
+    }
   }
 
   const buf = new Uint8Array(await file.arrayBuffer());
@@ -55,6 +67,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
             }
             const sceneId = targets[key];
             if (!sceneId) return skipped.push({ name: f.name, reason: `no existe la escena ${key}` }), false;
+            if (only && !only.has(sceneId)) return skipped.push({ name: f.name, reason: `la escena ${key} no es una de las escenas sin medio` }), false;
             if (chosen.has(sceneId)) return skipped.push({ name: f.name, reason: `la escena ${key} ya tiene otra imagen en el ZIP` }), false;
             if (f.originalSize > MAX_ENTRY) return skipped.push({ name: f.name, reason: "pasa de 60 MB" }), false;
             if (total + f.originalSize > MAX_TOTAL) return skipped.push({ name: f.name, reason: "el ZIP descomprimido es demasiado grande" }), false;

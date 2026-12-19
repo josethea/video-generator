@@ -22,6 +22,9 @@ De tu narración a un video de YouTube listo para subir (16:9 · 1080p · 30 fps
 brew install ffmpeg whisper-cpp
 mkdir -p models && curl -L -o models/ggml-medium.bin \
   https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin
+# Silero VAD (~1 MB): detecta los silencios para cortar las escenas en las pausas
+curl -L -o models/ggml-silero-v5.1.2.bin \
+  https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin
 npm install
 cp .env.example .env.local   # añade PEXELS_API_KEY y PIXABAY_API_KEY
 ```

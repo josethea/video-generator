@@ -50,5 +50,19 @@ export async function deleteProject(id: string): Promise<number> {
   const tmp = path.join(DATA_DIR, ".renders", `${id}.mp4`);
   const tmpSize = (await fs.stat(tmp).catch(() => null))?.size ?? 0;
   await fs.rm(tmp, { force: true });
-  return freed + tmpSize;
+  // Parts kept to resume a failed render.
+  const parts = path.join(DATA_DIR, ".renders", id);
+  const partsSize = await dirSize(parts);
+  await fs.rm(parts, { recursive: true, force: true });
+  return freed + tmpSize + partsSize;
+}
+
+async function dirSize(d: string): Promise<number> {
+  const entries = await fs.readdir(d, { withFileTypes: true }).catch(() => []);
+  let n = 0;
+  for (const e of entries) {
+    const f = path.join(d, e.name);
+    n += e.isDirectory() ? await dirSize(f) : ((await fs.stat(f).catch(() => null))?.size ?? 0);
+  }
+  return n;
 }

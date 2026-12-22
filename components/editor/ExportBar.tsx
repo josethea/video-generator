@@ -5,15 +5,18 @@ import type { RenderState } from "@/lib/types";
 
 const ACTIVE: RenderState["status"][] = ["queued", "bundling", "rendering"];
 
+/** render.json after a failed render also says how many parts are saved for resuming. */
+type State = RenderState & { partsDone?: number; partsTotal?: number };
+
 /** Renders run in their own process: the user can leave the editor and follow progress on the home page. */
 export function ExportBar({ projectId, projectName, saving }: { projectId: string; projectName?: string; saving: boolean }) {
   const downloadName = mp4Name(projectName);
-  const [state, setState] = useState<RenderState>({ status: "idle", progress: 0 });
+  const [state, setState] = useState<State>({ status: "idle", progress: 0 });
   const [err, setErr] = useState("");
 
   const poll = useCallback(async () => {
     const r = await fetch(`/api/projects/${projectId}/render`, { cache: "no-store" });
-    const s = (await r.json()) as RenderState;
+    const s = (await r.json()) as State;
     setState(s);
     return s;
   }, [projectId]);
@@ -67,7 +70,11 @@ export function ExportBar({ projectId, projectName, saving }: { projectId: strin
         </a>
       )}
       <button className="btn-primary" onClick={start} disabled={busy || saving}>
-        {state.status === "done" ? "Volver a exportar" : "Exportar MP4 1080p"}
+        {state.status === "done"
+          ? "Volver a exportar"
+          : state.status === "error" && state.partsDone
+            ? `Reanudar render (${state.partsDone} de ${state.partsTotal} partes hechas)`
+            : "Exportar MP4 1080p"}
       </button>
     </div>
   );

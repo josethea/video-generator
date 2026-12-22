@@ -173,6 +173,58 @@ function absolutize(value, origin) {
 
 /** Filled once parts are on disk: the error message says the next render goes on from there. */
 let resumeNote = "";
+/** { done, total } parts on disk, written to render.json on failure for the "Reanudar" button. */
+let partsInfo = null;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const RETRY_WAITS = [5, 15, 30, 60]; // seconds before attempts 2, 3, 4, 5
+
+/** Short Spanish label of a failure for the status bar. */
+function failureKind(e) {
+  const m = String(e?.message ?? e);
+  if (isTimeout(e)) return "un fotograma tardó demasiado";
+  if (/ERR_NETWORK_CHANGED|ERR_CONNECTION|ERR_INTERNET|Failed to fetch|Request closed|socket hang up|ECONNRESET|ECONNREFUSED/i.test(m)) return "fallo de red";
+  if (/got no response|Target closed|Session closed|Protocol error|Navigation|browser/i.test(m)) return "el navegador no respondió";
+  return "error";
+}
+
+/**
+ * Run fn(attempt) up to `attempts` times. Long renders meet transient failures that a new try fixes:
+ * Chrome cancels every request in flight when macOS changes a network setting (ERR_NETWORK_CHANGED:
+ * Wi-Fi, IPv6 address rotation, VPN, AirDrop — even for localhost), a page that doesn't open, a
+ * frame that stalls. Any error is retried after a wait, unless the project was deleted.
+ */
+async function withRetries(label, fn, { attempts = 5, onRetry } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fn(attempt);
+    } catch (e) {
+      if (!(await projectExists())) throw e;
+      if (attempt >= attempts) throw e;
+      const wait = RETRY_WAITS[Math.min(attempt - 1, RETRY_WAITS.length - 1)];
+      console.error(`[render] ${label}: attempt ${attempt}/${attempts} failed (${failureKind(e)}), retrying in ${wait} s:`, e?.message ?? e);
+      await onRetry?.(e, attempt, wait);
+      await sleep(wait * 1000);
+      if (!(await projectExists())) process.exit(0);
+    }
+  }
+}
+
+/**
+ * Test-only: MYTAKE_RENDER_FAKE_FAIL="1:network,2:nopage" makes the first attempt of those parts
+ * (1-based) fail like the real errors; "2:network:all" fails every attempt of part 2.
+ */
+const FAKE_FAIL = new Map(
+  (process.env.MYTAKE_RENDER_FAKE_FAIL || "").split(",").filter(Boolean).map((x) => {
+    const [k, kind, all] = x.split(":");
+    return [Number(k), { kind, all: all === "all" }];
+  }),
+);
+function fakeFail(part, attempt) {
+  const f = FAKE_FAIL.get(part);
+  if (!f || (!f.all && attempt > 1)) return;
+  throw new Error(f.kind === "nopage" ? 'Visited "http://localhost:3001/index.html" but got no response. (fake)' : "Failed to load resource: net::ERR_NETWORK_CHANGED (fake)");
+}
 
 /** A frame that never arrived: worth one more try (a transient stall), unlike a broken project. */
 const isTimeout = (e) => /delayRender|timed? ?out|timeout/i.test(String(e?.message ?? e));
@@ -317,11 +369,14 @@ try {
   const inputProps = absolutize(relProps, mediaOrigin);
 
   await state({ status: "bundling", progress: 0 }, true);
-  const serveUrl = await bundle({
-    entryPoint: path.join(root, "remotion", "index.ts"),
-    outDir: path.join(dataDir, ".remotion-bundle"),
-    onProgress: (p) => state({ status: "bundling", progress: p / 100 }),
-  });
+  const serveUrl = await withRetries("bundle", () =>
+    bundle({
+      entryPoint: path.join(root, "remotion", "index.ts"),
+      outDir: path.join(dataDir, ".remotion-bundle"),
+      onProgress: (p) => state({ status: "bundling", progress: p / 100 }),
+    }),
+    { attempts: 3 },
+  );
 
   // Speed (measured on a 60 s video, M-series Mac: 66 s → 24 s):
   // - gl "angle": Chrome draws through the GPU (Metal), so blur/filters/transforms stop costing CPU.
@@ -331,7 +386,9 @@ try {
   const chromiumOptions = { gl: process.env.MYTAKE_RENDER_GL || "angle" };
   const concurrency = Number(process.env.MYTAKE_RENDER_CONCURRENCY) || Math.max(1, os.cpus().length - 1);
   const videoBitrate = process.env.MYTAKE_RENDER_BITRATE || "8M";
-  const composition = await selectComposition({ serveUrl, id: "MyTake", inputProps, chromiumOptions });
+  const composition = await withRetries("selectComposition", () => selectComposition({ serveUrl, id: "MyTake", inputProps, chromiumOptions }), {
+    attempts: 3,
+  });
   // Render outside the project folder so a delete mid-render can't be undone by the renderer.
   const tmpDir = path.join(dataDir, ".renders");
   await fs.mkdir(tmpDir, { recursive: true });
@@ -365,62 +422,80 @@ try {
   const report = (segProgress = 0, segFrames = 0, detail) =>
     state({ status: "rendering", progress: (0.95 * (framesDone() + segProgress * segFrames)) / total + (manifest.audio ? 0.04 : 0), ...(detail ? { detail } : {}) });
 
-  let browser = null;
-  const getBrowser = async () => (browser ??= await openBrowser("chrome", { chromiumOptions }));
-  const dropBrowser = async () => {
-    const b = browser;
-    browser = null;
-    await b?.close({ silent: true }).catch(() => {});
+  // A new browser for every part and every attempt: Remotion starts a new local server for each
+  // renderMedia, and a browser kept from the previous one can hold dead connections to it
+  // ("Visited http://localhost:3001/index.html but got no response").
+  const withBrowser = async (fn) => {
+    const browser = await openBrowser("chrome", { chromiumOptions });
+    try {
+      return await fn(browser);
+    } finally {
+      await browser.close({ silent: true }).catch(() => {});
+    }
   };
 
+  partsInfo = { done: manifest.done.length, total: segCount };
   const common = { composition, serveUrl, inputProps, chromiumOptions, timeoutInMilliseconds: 120000 };
   if (manifest.done.length) console.error(`[render] resuming: ${manifest.done.length} of ${segCount} parts already rendered`);
   for (let k = 0; k < segCount; k++) {
     if (manifest.done.includes(k)) continue;
     const from = k * SEG_FRAMES;
     const to = Math.min(total, from + SEG_FRAMES) - 1;
-    const detail = segCount > 1 ? `parte ${k + 1} de ${segCount}` : undefined;
-    for (let attempt = 1; ; attempt++) {
-      // fewer tabs on each retry: less pressure on the frame extractor
-      const tabs = Math.max(1, Math.floor(concurrency / 2 ** (attempt - 1)));
-      try {
-        await renderMedia({
-          ...common,
-          puppeteerInstance: await getBrowser(),
-          codec: "h264",
-          hardwareAcceleration: "if-possible",
-          videoBitrate,
-          muted: true,
-          frameRange: [from, to],
-          concurrency: tabs,
-          outputLocation: segFile(k) + ".tmp.mp4",
-          onProgress: ({ progress }) => report(progress, to - from + 1, detail),
-        });
-        await fs.rename(segFile(k) + ".tmp.mp4", segFile(k));
-        manifest.done.push(k);
-        await saveManifest();
-        resumeNote = ` · Las partes ya hechas (${manifest.done.length} de ${segCount}) se guardaron: vuelve a exportar y seguirá desde ahí.`;
-        break;
-      } catch (e) {
-        await dropBrowser(); // a stalled tab can leave the browser unusable
-        if (!(await projectExists())) throw e;
-        if (!isTimeout(e) || attempt >= 3) throw e;
-        console.error(`[render] part ${k + 1}/${segCount}: a frame timed out (attempt ${attempt}, ${tabs} tabs), retrying that part only:`, e?.message ?? e);
-        await state({ status: "rendering", progress: (0.95 * framesDone()) / total, detail: `${detail ?? "render"}: reintentando (${attempt + 1}/3)` }, true);
-      }
-    }
+    const detail = segCount > 1 ? `parte ${k + 1} de ${segCount}` : "video";
+    let tabs = concurrency;
+    await withRetries(
+      `part ${k + 1}/${segCount}`,
+      (attempt) =>
+        withBrowser(async (browser) => {
+          fakeFail(k + 1, attempt);
+          await renderMedia({
+            ...common,
+            puppeteerInstance: browser,
+            codec: "h264",
+            hardwareAcceleration: "if-possible",
+            videoBitrate,
+            muted: true,
+            frameRange: [from, to],
+            concurrency: tabs,
+            outputLocation: segFile(k) + ".tmp.mp4",
+            onProgress: ({ progress }) => report(progress, to - from + 1, detail),
+          });
+        }),
+      {
+        onRetry: async (e, attempt, wait) => {
+          // A stalled frame: fewer tabs, less pressure on the frame extractor. Network: same tabs.
+          if (isTimeout(e)) tabs = Math.max(1, Math.floor(tabs / 2));
+          await state(
+            { status: "rendering", progress: (0.95 * framesDone()) / total, detail: `${detail}: ${failureKind(e)}, reintentando en ${wait} s (${attempt + 1}/5)` },
+            true,
+          );
+        },
+      },
+    );
+    await fs.rename(segFile(k) + ".tmp.mp4", segFile(k));
+    manifest.done.push(k);
+    await saveManifest();
+    partsInfo = { done: manifest.done.length, total: segCount };
+    resumeNote = ` · Las partes ya hechas (${manifest.done.length} de ${segCount}) se guardaron: pulsa «Reanudar render» y seguirá desde ahí.`;
   }
 
   // The soundtrack in one piece (narration, music, fades): sample-exact, no seams between parts.
   // Videos are not decoded for an audio-only render.
   if (!manifest.audio) {
     await state({ status: "rendering", progress: 0.95, detail: "audio" }, true);
-    await renderMedia({ ...common, puppeteerInstance: await getBrowser(), codec: "wav", outputLocation: audioFile + ".tmp.wav", concurrency });
+    await withRetries(
+      "audio",
+      () => withBrowser((browser) => renderMedia({ ...common, puppeteerInstance: browser, codec: "wav", outputLocation: audioFile + ".tmp.wav", concurrency })),
+      {
+        attempts: 3,
+        onRetry: (e, attempt, wait) =>
+          state({ status: "rendering", progress: 0.95, detail: `audio: ${failureKind(e)}, reintentando en ${wait} s (${attempt + 1}/3)` }, true),
+      },
+    );
     await fs.rename(audioFile + ".tmp.wav", audioFile);
     manifest.audio = true;
     await saveManifest();
   }
-  await dropBrowser();
 
   await state({ status: "rendering", progress: 0.99, detail: "uniendo las partes" }, true);
   const list = path.join(partsDir, "list.txt");
@@ -447,6 +522,14 @@ try {
   await fs.rm(path.join(dataDir, ".renders", `${projectId}.mp4`), { force: true }).catch(() => {});
   if (!(await projectExists())) process.exit(0);
   console.error(e);
-  await state({ status: "error", progress: 0, error: String(e?.message ?? e).slice(0, 1000) + resumeNote }, true);
+  await state(
+    {
+      status: "error",
+      progress: 0,
+      error: String(e?.message ?? e).slice(0, 1000) + resumeNote,
+      ...(partsInfo?.done ? { partsDone: partsInfo.done, partsTotal: partsInfo.total } : {}),
+    },
+    true,
+  );
   process.exit(1);
 }
